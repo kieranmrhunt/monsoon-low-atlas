@@ -531,6 +531,7 @@
 .mla-forecast-coverage-model strong { color: var(--mla-ink); font-size: 11px; }
 .mla-forecast-availability p { margin: 0; color: var(--mla-muted); font-size: 12px; }
 .mla-forecast-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--mla-line); border-radius: 10px; background: var(--mla-well); color: var(--mla-muted); }
+.mla-forecast-notice[data-tone="loading"] span::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 9px; vertical-align: -2px; border: 2px solid var(--mla-line); border-top-color: var(--mla-peacock); border-radius: 50%; animation: mla-spin .8s linear infinite; }
 .mla-forecast-notice[data-tone="flag"] { border-color: color-mix(in srgb, var(--mla-flag) 55%, var(--mla-line)); color: var(--mla-flag); }
 .mla-forecast-notice[data-tone="good"] { border-color: color-mix(in srgb, var(--mla-good) 55%, var(--mla-line)); color: var(--mla-good); }
 .mla-forecast-layout { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(330px, .9fr); grid-template-areas: "map selector"; gap: 14px; align-items: start; }
@@ -1190,7 +1191,7 @@
 
 <script src="assets/atlas-regions.js?v=f999c3e0af09"></script>
 <script src="assets/atlas-app.c47c3ac17a98.js"></script>
-<script src="assets/forecast-app.2705b7cdaaed.js"></script>
+<script src="assets/forecast-app.280e1401cec4.js"></script>
 <script src="assets/climate-subsets.js?v=bc50c058d2e6"></script>
 <script src="assets/climate-change-app.1b8e415cb9d5.js"></script>
 

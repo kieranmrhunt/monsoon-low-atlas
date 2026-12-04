@@ -275,7 +275,7 @@
 		try {
 			await ensureReanalysisManifest();
 			await ensureArchiveNativeReanalyses();
-			if (state.mode === 'archive') {
+			if (state.mode === 'archive' && state.archiveManifestLoaded) {
 				populateArchiveTimeControls();
 				populateArchive(false);
 			}
@@ -445,25 +445,32 @@
 		throw lastError;
 	}
 
+	async function fetchArchiveManifest() {
+		// Reuse the sizeable archive index across reloads, but refresh its URL
+		// every five minutes so recently published cycles still appear promptly.
+		const revision = Math.floor(Date.now() / (5 * 60 * 1000));
+		let response = await fetch(`${joinUrl(config.forecastBase, 'archive-manifest.json.gz')}?v=${revision}`);
+		let value;
+		if (response.ok) value = await gunzipJson(response);
+		else {
+			response = await fetch(`${joinUrl(config.forecastBase, 'manifest.json')}?v=${revision}`);
+			if (!response.ok) throw new Error(`Archive manifest returned HTTP ${response.status}`);
+			value = await response.json();
+		}
+		if (value.schema !== 'mla-forecast-manifest-v1') throw new Error('Unsupported archive manifest');
+		return value;
+	}
+
 	async function ensureArchiveManifest() {
 		if (state.archiveManifestLoaded) return state.manifest;
 		if (state.archiveManifestLoad) return state.archiveManifestLoad;
-		state.archiveManifestLoad = (async () => {
-			let response = await fetch(`${joinUrl(config.forecastBase, 'archive-manifest.json.gz')}?v=${Date.now()}`, {cache: 'no-store'});
-			let value;
-			if (response.ok) value = await gunzipJson(response);
-			else {
-				response = await fetch(`${joinUrl(config.forecastBase, 'manifest.json')}?v=${Date.now()}`, {cache: 'no-store'});
-				if (!response.ok) throw new Error(`Archive manifest returned HTTP ${response.status}`);
-				value = await response.json();
-			}
-			if (value.schema !== 'mla-forecast-manifest-v1') throw new Error('Unsupported archive manifest');
+		state.archiveManifestLoad = fetchArchiveManifest().then(value => {
 			state.manifest = {...state.manifest, ...value};
 			state.archiveManifestLoaded = true;
 			state.archiveEntriesCache = null;
 			state.archiveAvailability = null;
 			return state.manifest;
-		})().finally(() => { state.archiveManifestLoad = null; });
+		}).finally(() => { state.archiveManifestLoad = null; });
 		return state.archiveManifestLoad;
 	}
 
@@ -1147,6 +1154,10 @@
 	}
 
 	function populateArchive(loadFirst) {
+		if (!state.archiveManifestLoaded) {
+			notice('Opening the processed archive index…', 'loading', false);
+			return;
+		}
 		ensureArchiveTarget();
 		populateArchiveTimeControls();
 		const entries = filteredArchive();
@@ -1185,7 +1196,7 @@
 		if (selected) loadArchive(selected);
 		else if (!state.archiveSelected.size || targetChanged || selectionChanged) configureTimeline(!targetChanged, targetChanged ? target : undefined);
 		if (!entries.length) {
-			notice(noArchiveMatchMessage(), 'flag', false);
+			notice(noArchiveMatchMessage(), '', false);
 			render();
 		} else if (!state.archiveSelected.size && !selected) notice('', '', false);
 		scheduleRender();
@@ -1494,12 +1505,16 @@
 		if (state.initialised && !force) { resizeAndRender(); return; }
 		if (force) state.fullFailures.clear();
 		state.loading = true;
-		notice('Opening forecast manifest and map geography…', '', false);
+		notice(state.mode === 'archive' ? 'Opening forecast archive index and map geography…' : 'Opening forecast manifest and map geography…', 'loading', false);
 		try {
-			[state.manifest, state.geo, state.boundary] = await Promise.all([
-				fetchManifest(), loadGeography(), loadBoundary()
+			const [latestManifest, archiveManifest, geo, boundary] = await Promise.all([
+				fetchManifest(), state.mode === 'archive' ? fetchArchiveManifest() : null,
+				loadGeography(), loadBoundary()
 			]);
-			state.archiveManifestLoaded = Array.isArray(state.manifest.archive) || Array.isArray(state.manifest.tigge_archive);
+			state.manifest = archiveManifest ? {...latestManifest, ...archiveManifest} : latestManifest;
+			state.geo = geo;
+			state.boundary = boundary;
+			state.archiveManifestLoaded = Boolean(archiveManifest) || Array.isArray(state.manifest.archive) || Array.isArray(state.manifest.tigge_archive);
 			state.archiveEntriesCache = null;
 			state.initialised = true;
 			buildModelControls();
@@ -1556,7 +1571,7 @@
 			state.weather = 'none';
 			populateWeatherModels();
 			state.loading = true;
-			notice('Opening the processed archive index…', '', false);
+			notice('Opening the processed archive index…', 'loading', false);
 			ensureArchiveManifest().then(() => {
 				state.loading = false;
 				if (state.mode === 'latest') return;
