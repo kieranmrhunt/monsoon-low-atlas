@@ -7,7 +7,7 @@
 #SBATCH --time=00:40:00
 #SBATCH --job-name=mla-weather
 #SBATCH --array=0-621%50
-#SBATCH --output=../hpc-logs/mla-weather-%A_%a.out
+#SBATCH --output=hpc-logs/mla-weather-%A_%a.out
 
 set -euo pipefail
 umask 0022

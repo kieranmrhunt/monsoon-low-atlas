@@ -3,7 +3,12 @@ __pycache__/
 hpc-logs/
 .ipynb_checkpoints/
 .forecast-runs/
+.forecast-inputs/
 .forecast-envs/
 .reanalysis-runs/
 .cmip6-runs/
+.test-cache/
+analysis/
+reports/
 data/reanalyses/
+data/v56-weather-jobs.tsv
