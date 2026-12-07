@@ -32,7 +32,7 @@ NETRC_MACHINE = "rds.ncmrwf.gov.in"
 DEFAULT_AREA = {"north": 45, "south": -15, "east": 120, "west": 45}
 PRESSURE_LEVELS = (850, 700, 500)
 PRESSURE_VARIABLES = ("UGRD-prl", "VGRD-prl", "TMP-prl", "RH-prl")
-SURFACE_VARIABLES = ("UGRD-10m", "VGRD-10m", "PRMSL-msl", "APCP-sfc")
+SURFACE_VARIABLES = ("UGRD-10m", "VGRD-10m", "PRMSL-msl", "PRES-sfc", "APCP-sfc")
 PRESSURE_TIMES = tuple(f"{hour:02d}" for hour in range(0, 24, 3))
 SURFACE_TIMES = PRESSURE_TIMES
 LEDGER_SCHEMA = "lps-atlas-imdaa-rds-v1"
@@ -93,13 +93,13 @@ def request_payload(
             "pressure_level": [f"{level}_hpa" for level in PRESSURE_LEVELS],
             "variables": list(PRESSURE_VARIABLES),
         }
-    if kind == "surface":
+    if kind in ("surface", "surface_pressure"):
         return {
             **common,
             "dataset_type": "2df",
             "frequency": "1h",
             "time": list(SURFACE_TIMES),
-            "variables": list(SURFACE_VARIABLES),
+            "variables": list(SURFACE_VARIABLES if kind == "surface" else ("PRES-sfc",)),
         }
     raise ValueError(f"Unknown IMDAA request kind {kind!r}")
 
@@ -208,19 +208,32 @@ class RDSClient:
     def download(self, job_id: int | str, destination: Path, *, timeout: float = 1800.0) -> Path:
         url = self.download_url(job_id)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_suffix(destination.suffix + f".part-{os.getpid()}")
-        with self.session.get(url, stream=True, timeout=timeout) as response:
+        temporary = destination.with_suffix(destination.suffix + ".part")
+        if temporary.is_file() and zipfile.is_zipfile(temporary):
+            os.replace(temporary, destination)
+            return destination
+        offset = temporary.stat().st_size if temporary.exists() else 0
+        headers = {"Range": f"bytes={offset}-"} if offset else {}
+        with self.session.get(url, stream=True, timeout=timeout, headers=headers) as response:
             response.raise_for_status()
-            with temporary.open("wb") as stream:
+            if offset and response.status_code == 206:
+                content_range = response.headers.get("Content-Range", "")
+                if not content_range.startswith(f"bytes {offset}-"):
+                    raise ValueError(f"NCMRWF job {job_id} returned an inconsistent byte range")
+                mode = "ab"
+            else:
+                # A server which ignores Range returns 200; restart rather than
+                # append a second copy of the ZIP to the interrupted download.
+                mode = "wb"
+            with temporary.open(mode) as stream:
                 for chunk in response.iter_content(4 * 1024 * 1024):
                     if chunk:
                         stream.write(chunk)
         if temporary.stat().st_size == 0:
-            temporary.unlink(missing_ok=True)
             raise ValueError(f"NCMRWF job {job_id} produced an empty download")
-        os.replace(temporary, destination)
-        if destination.suffix.lower() == ".zip" and not zipfile.is_zipfile(destination):
+        if destination.suffix.lower() == ".zip" and not zipfile.is_zipfile(temporary):
             raise ValueError(f"NCMRWF job {job_id} did not produce a valid ZIP archive")
+        os.replace(temporary, destination)
         return destination
 
 
@@ -241,6 +254,31 @@ def plan_requests(
         if month == 13:
             month = 1
             year += 1
+
+
+def plan_surface_pressure_repairs(
+    ledger: Mapping[str, Any],
+) -> Iterable[tuple[str, int, int, tuple[str, ...], dict[str, Any]]]:
+    """Fill PRES-sfc only for downloaded legacy monthly surface requests.
+
+    Do not replace the existing, checksummed ZIP: a supplemental request keeps
+    provenance explicit and avoids redownloading wind, MSLP and precipitation.
+    """
+
+    records = ledger.get("requests", {})
+    for record in sorted(records.values(), key=lambda row: (row.get("year", 0), row.get("month", 0))):
+        if record.get("kind") != "surface" or not record.get("sha256"):
+            continue
+        if "PRES-sfc" in record.get("payload", {}).get("variables", []):
+            continue
+        year, month = int(record["year"]), int(record["month"])
+        days = tuple(record.get("days", ()))
+        if days != month_days(year, month):
+            continue
+        key = request_key("surface-pressure", year, month, days)
+        if key in records:
+            continue
+        yield key, year, month, days, request_payload("surface_pressure", year, month, days=days)
 
 
 def safe_status(row: Mapping[str, Any]) -> str:
@@ -266,7 +304,10 @@ def submit_requests(
             "year": year,
             "month": month,
             "days": list(days),
-            "kind": "pressure" if payload["dataset_type"] == "prl" else "surface",
+            "kind": (
+                "pressure" if payload["dataset_type"] == "prl" else
+                "surface_pressure" if tuple(payload["variables"]) == ("PRES-sfc",) else "surface"
+            ),
             "payload": dict(payload),
             "job_id": remote["id"],
             "status": safe_status(remote),
@@ -317,11 +358,22 @@ def download_completed(
         if str(record.get("status")) not in completed_statuses or record.get("sha256"):
             continue
         destination = output_root / f"{int(record['year']):04d}" / f"{int(record['month']):02d}" / f"{key}.zip"
-        client.download(record["job_id"], destination)
+        try:
+            client.download(record["job_id"], destination)
+        except (requests.RequestException, OSError, ValueError) as error:
+            # A dropped large ZIP is retryable on the next hourly pump. Keep
+            # working through the other completed jobs and preserve its .part.
+            record["download_error"] = f"{type(error).__name__}: {error}"
+            record["download_error_utc"] = utc_now()
+            write_ledger(ledger_path, ledger)
+            print(f"download deferred {key}: {type(error).__name__}", flush=True)
+            continue
         record["local_path"] = str(destination)
         record["bytes"] = destination.stat().st_size
         record["sha256"] = sha256(destination)
         record["downloaded_utc"] = utc_now()
+        record.pop("download_error", None)
+        record.pop("download_error_utc", None)
         write_ledger(ledger_path, ledger)
         print(f"downloaded {key} ({record['bytes']:,} bytes)", flush=True)
         downloaded += 1

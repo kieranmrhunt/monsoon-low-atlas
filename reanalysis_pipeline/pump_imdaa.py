@@ -13,6 +13,7 @@ from .ncmrwf import (
     RDSUnavailable,
     download_completed,
     plan_requests,
+    plan_surface_pressure_repairs,
     read_ledger,
     refresh_status,
     submit_requests,
@@ -51,6 +52,7 @@ def pump(
         "downloaded": downloaded,
         "canary_ready": canary_ready,
         "submitted": 0,
+        "submitted_surface_pressure_repairs": 0,
     }
     if not canary_ready:
         result["state"] = "waiting_for_canary"
@@ -60,7 +62,24 @@ def pump(
         str(record.get("status", "unknown")).lower() in ACTIVE_STATUSES
         for record in ledger["requests"].values()
     )
-    available = max(0, maximum_active - active)
+    awaiting_download = sum(
+        str(record.get("status", "unknown")).lower() in SUCCESS_STATUSES
+        and not record.get("sha256")
+        for record in ledger["requests"].values()
+    )
+    # Completed-but-undownloaded ZIPs still consume local throughput. Without
+    # this guard, transient transfer failures create an unbounded RDS backlog.
+    available = max(0, maximum_active - active - awaiting_download)
+    if available:
+        repairs = list(plan_surface_pressure_repairs(ledger))
+        if repairs:
+            # Keep the main backfill moving while recovering the surface
+            # pressure omitted from already downloaded legacy requests.
+            repair_slots = min(len(repairs), max(1, available // 3))
+            result["submitted_surface_pressure_repairs"] = submit_requests(
+                ledger_path, repairs, maximum=repair_slots, client=client
+            )
+            available -= result["submitted_surface_pressure_repairs"]
     if available:
         result["submitted"] = submit_requests(
             ledger_path,
@@ -68,8 +87,13 @@ def pump(
             maximum=available,
             client=client,
         )
-    result["state"] = "backfill_active" if active or result["submitted"] else "requests_complete"
+    result["state"] = (
+        "backfill_active"
+        if active or result["submitted"] or result["submitted_surface_pressure_repairs"]
+        else "requests_complete"
+    )
     result["active_before_submit"] = active
+    result["awaiting_download"] = awaiting_download
     result["queue_capacity"] = maximum_active
     return result
 
