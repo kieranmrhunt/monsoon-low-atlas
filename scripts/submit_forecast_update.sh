@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ATLAS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-mkdir -p "$ATLAS_ROOT/hpc-logs" "$ATLAS_ROOT/.forecast-runs"
+LOG_DIR="${LPS_FORECAST_LOG_DIR:-$ATLAS_ROOT/hpc-logs}"
+mkdir -p "$LOG_DIR" "$ATLAS_ROOT/.forecast-runs"
 exec 9>"$ATLAS_ROOT/.forecast-runs/operational-submit.lock"
 if ! /usr/bin/flock -n 9; then
   echo "Another operational forecast submission planner is active; no duplicate submitted."
@@ -35,7 +36,7 @@ done <<< "$QUEUED_JOBS"
 
 cd "$ATLAS_ROOT"
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
-RUN_ROOT="$ATLAS_ROOT/.forecast-runs/$RUN_ID"
+RUN_ROOT="${LPS_FORECAST_RUNS_ROOT:-$ATLAS_ROOT/.forecast-runs}/$RUN_ID"
 OUTPUT="${LPS_FORECAST_OUT:-/home/users/kieran/incompass/public/kieran/track_data/LPS/atlas-forecasts-v1}"
 mkdir -p "$RUN_ROOT"
 
@@ -46,19 +47,26 @@ for model in "${MODELS[@]}"; do
   safe_name="${model//-/_}"
   if [[ "$model" == ifs* || "$model" == aifs* ]]; then
     if [[ -n "$ECMWF_PREVIOUS" ]]; then
-      job_id="$(sbatch --parsable --dependency="afterany:$ECMWF_PREVIOUS" --job-name="mla-fc-$safe_name" scripts/update_forecasts.slurm "$model" "$RUN_ROOT/$model" "$OUTPUT")"
+      job_id="$(sbatch --parsable --dependency="afterany:$ECMWF_PREVIOUS" --job-name="mla-fc-$safe_name" \
+        --output="$LOG_DIR/mla-fc-$safe_name-%j.out" --error="$LOG_DIR/mla-fc-$safe_name-%j.err" \
+        scripts/update_forecasts.slurm "$model" "$RUN_ROOT/$model" "$OUTPUT")"
     else
-      job_id="$(sbatch --parsable --job-name="mla-fc-$safe_name" scripts/update_forecasts.slurm "$model" "$RUN_ROOT/$model" "$OUTPUT")"
+      job_id="$(sbatch --parsable --job-name="mla-fc-$safe_name" \
+        --output="$LOG_DIR/mla-fc-$safe_name-%j.out" --error="$LOG_DIR/mla-fc-$safe_name-%j.err" \
+        scripts/update_forecasts.slurm "$model" "$RUN_ROOT/$model" "$OUTPUT")"
     fi
     ECMWF_PREVIOUS="$job_id"
   else
-    job_id="$(sbatch --parsable --job-name="mla-fc-$safe_name" scripts/update_forecasts.slurm "$model" "$RUN_ROOT/$model" "$OUTPUT")"
+    job_id="$(sbatch --parsable --job-name="mla-fc-$safe_name" \
+      --output="$LOG_DIR/mla-fc-$safe_name-%j.out" --error="$LOG_DIR/mla-fc-$safe_name-%j.err" \
+      scripts/update_forecasts.slurm "$model" "$RUN_ROOT/$model" "$OUTPUT")"
   fi
   JOB_IDS+=("$job_id")
 done
 DEPENDENCY="$(IFS=:; echo "${JOB_IDS[*]}")"
 FINAL_ID="$(sbatch --parsable --job-name=mla-fc-operational \
   --dependency="afterany:$DEPENDENCY" \
+  --output="$LOG_DIR/mla-fc-operational-%j.out" --error="$LOG_DIR/mla-fc-operational-%j.err" \
   scripts/finalize_forecasts.slurm "$RUN_ROOT" "$OUTPUT" full aigefs,weathernext2,gefs-extended)"
 echo "Submitted model jobs ${JOB_IDS[*]} and finalizer $FINAL_ID"
 /usr/bin/bash "$ATLAS_ROOT/scripts/submit_forecast_recent_backfill.sh"

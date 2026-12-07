@@ -2,10 +2,16 @@
 set -euo pipefail
 
 ATLAS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG_DIR="${LPS_FORECAST_LOG_DIR:-$ATLAS_ROOT/hpc-logs}"
 TARGET="${LPS_FORECAST_OUT:-/home/users/kieran/incompass/public/kieran/track_data/LPS/atlas-forecasts-v1}"
 PYTHON="${LPS_FORECAST_PYTHON:-/home/users/kieran/miniconda3/envs/py311/bin/python}"
 CYCLES="${1:-recent}"
 FORCE="${2:-false}"
+MODE="${3:-recent}"
+[[ "$MODE" == recent || "$MODE" == archive ]] || {
+  echo "WeatherNext 2 mode must be recent or archive" >&2
+  exit 2
+}
 
 mkdir -p "$ATLAS_ROOT/.forecast-runs"
 exec 9>"$ATLAS_ROOT/.forecast-runs/weathernext2-submit.lock"
@@ -44,9 +50,9 @@ if [[ -z "$CYCLES" ]]; then
 fi
 
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
-RUN_ROOT="$ATLAS_ROOT/.forecast-runs/weathernext2-shards-$RUN_ID"
+RUN_ROOT="${LPS_FORECAST_RUNS_ROOT:-$ATLAS_ROOT/.forecast-runs}/weathernext2-shards-$RUN_ID"
 JOBS="$RUN_ROOT/jobs.tsv"
-mkdir -p "$RUN_ROOT" "$ATLAS_ROOT/hpc-logs"
+mkdir -p "$RUN_ROOT" "$LOG_DIR"
 INDEX=0
 IFS=',' read -ra CYCLE_VALUES <<< "$CYCLES"
 for CYCLE in "${CYCLE_VALUES[@]}"; do
@@ -71,9 +77,13 @@ for PASS in $(seq 1 "$PASSES"); do
   if [[ -n "$PREVIOUS" ]]; then
     DEPENDENCY=(--dependency="afterany:$PREVIOUS")
   fi
-  ARRAY_ID="$(sbatch --parsable "${DEPENDENCY[@]}" --array="1-$INDEX%$CONCURRENCY" scripts/weathernext2_member_shard.slurm "$JOBS" "$RUN_ROOT")"
+  ARRAY_ID="$(sbatch --parsable "${DEPENDENCY[@]}" --array="1-$INDEX%$CONCURRENCY" \
+    --output="$LOG_DIR/mla-wn2-member-%A_%a.out" --error="$LOG_DIR/mla-wn2-member-%A_%a.err" \
+    scripts/weathernext2_member_shard.slurm "$JOBS" "$RUN_ROOT")"
   ARRAY_IDS+=("$ARRAY_ID")
   PREVIOUS="$ARRAY_ID"
 done
-FINAL_ID="$(sbatch --parsable --dependency="afterany:$PREVIOUS" scripts/finalize_weathernext2_shards.slurm "$RUN_ROOT" "$CYCLES" "$TARGET")"
+FINAL_ID="$(sbatch --parsable --dependency="afterany:$PREVIOUS" \
+  --output="$LOG_DIR/mla-wn2-final-%j.out" --error="$LOG_DIR/mla-wn2-final-%j.err" \
+  scripts/finalize_weathernext2_shards.slurm "$RUN_ROOT" "$CYCLES" "$TARGET" "$MODE")"
 printf 'WeatherNext 2 member arrays %s (%d shards, %d passes); finalizer %s\n' "${ARRAY_IDS[*]}" "$INDEX" "$PASSES" "$FINAL_ID"

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ATLAS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG_DIR="${LPS_FORECAST_LOG_DIR:-$ATLAS_ROOT/hpc-logs}"
 TARGET="${LPS_FORECAST_OUT:-/home/users/kieran/incompass/public/kieran/track_data/LPS/atlas-forecasts-v1}"
 PYTHON="${LPS_FORECAST_PYTHON:-/home/users/kieran/miniconda3/envs/py311/bin/python}"
 CYCLES="${1:-recent}"
@@ -38,9 +39,9 @@ if [[ -z "$CYCLES" ]]; then
   exit 0
 fi
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
-RUN_ROOT="$ATLAS_ROOT/.forecast-runs/aigefs-shards-$RUN_ID"
+RUN_ROOT="${LPS_FORECAST_RUNS_ROOT:-$ATLAS_ROOT/.forecast-runs}/aigefs-shards-$RUN_ID"
 JOBS="$RUN_ROOT/jobs.tsv"
-mkdir -p "$RUN_ROOT" "$ATLAS_ROOT/hpc-logs"
+mkdir -p "$RUN_ROOT" "$LOG_DIR"
 INDEX=0
 IFS=',' read -ra CYCLE_VALUES <<< "$CYCLES"
 for CYCLE in "${CYCLE_VALUES[@]}"; do
@@ -61,9 +62,13 @@ for PASS in $(seq 1 "$PASSES"); do
   if [[ -n "$PREVIOUS" ]]; then
     DEPENDENCY=(--dependency="afterany:$PREVIOUS")
   fi
-  ARRAY_ID="$(sbatch --parsable "${DEPENDENCY[@]}" --array="1-$INDEX%$CONCURRENCY" scripts/aigefs_member_shard.slurm "$JOBS" "$RUN_ROOT" "$MEMBER_CACHE")"
+  ARRAY_ID="$(sbatch --parsable "${DEPENDENCY[@]}" --array="1-$INDEX%$CONCURRENCY" \
+    --output="$LOG_DIR/mla-aigefs-member-%A_%a.out" --error="$LOG_DIR/mla-aigefs-member-%A_%a.err" \
+    scripts/aigefs_member_shard.slurm "$JOBS" "$RUN_ROOT" "$MEMBER_CACHE")"
   ARRAY_IDS+=("$ARRAY_ID")
   PREVIOUS="$ARRAY_ID"
 done
-FINAL_ID="$(sbatch --parsable --dependency="afterany:$PREVIOUS" scripts/finalize_aigefs_shards.slurm "$RUN_ROOT" "$CYCLES" "$TARGET" "$MEMBER_CACHE")"
+FINAL_ID="$(sbatch --parsable --dependency="afterany:$PREVIOUS" \
+  --output="$LOG_DIR/mla-aigefs-final-%j.out" --error="$LOG_DIR/mla-aigefs-final-%j.err" \
+  scripts/finalize_aigefs_shards.slurm "$RUN_ROOT" "$CYCLES" "$TARGET" "$MEMBER_CACHE")"
 printf 'AIGEFS member arrays %s (%d shards, %d passes); finalizer %s\n' "${ARRAY_IDS[*]}" "$INDEX" "$PASSES" "$FINAL_ID"
