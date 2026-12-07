@@ -1,0 +1,15 @@
+MAILTO=""
+CRON_TZ=UTC
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+
+# Forecast/TIGGE-only schedule for cron-01.jasmin.ac.uk.
+# Install only after checking the existing cron-01 crontab and any older
+# schedule, so two hosts cannot submit the same cycle concurrently.
+# Cron only submits LOTUS work; verification itself runs in a Slurm job.
+# Crontamer provides the JASMIN-required lock and timeout on the cron host.
+# Reanalysis schedules in forecast.crontab are deliberately not activated here.
+15 4,10,16,22 * * * crontamer -t 30m '/usr/bin/bash /gws/ssde/j25a/ncas_climate/vol1/users/kieran/work/tracking/era5-lps/monsoon-low-atlas/scripts/cron_forecast_dispatch.sh forecast' >> /gws/ssde/j25a/incompass/users/kieran/monsoon-low-atlas-runtime/logs/forecast-cron.log 2>&1
+12,27,42,57 * * * * crontamer -t 10m '/usr/bin/bash /gws/ssde/j25a/ncas_climate/vol1/users/kieran/work/tracking/era5-lps/monsoon-low-atlas/scripts/cron_forecast_dispatch.sh tigge-submit' >> /gws/ssde/j25a/incompass/users/kieran/monsoon-low-atlas-runtime/logs/tigge-submit-cron.log 2>&1
+2,32 * * * * crontamer -t 10m '/usr/bin/bash /gws/ssde/j25a/ncas_climate/vol1/users/kieran/work/tracking/era5-lps/monsoon-low-atlas/scripts/cron_forecast_dispatch.sh tigge-recovery' >> /gws/ssde/j25a/incompass/users/kieran/monsoon-low-atlas-runtime/logs/tigge-recovery-cron.log 2>&1
+43 * * * * crontamer -t 10m '/usr/bin/bash /gws/ssde/j25a/ncas_climate/vol1/users/kieran/work/tracking/era5-lps/monsoon-low-atlas/scripts/cron_forecast_dispatch.sh verification' >> /gws/ssde/j25a/incompass/users/kieran/monsoon-low-atlas-runtime/logs/forecast-verification-cron.log 2>&1
