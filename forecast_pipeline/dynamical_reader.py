@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import random
 import time
@@ -20,12 +21,27 @@ import numpy as np
 
 DATASETS = {
     "aifs": "ecmwf-aifs-single-forecast-virtual",
+    "aifs-ens": "ecmwf-aifs-ens-forecast-virtual",
+    "ifs-ens": "ecmwf-ifs-ens-forecast-15-day-0-25-degree-virtual",
+    "gfs": "noaa-gfs-forecast-virtual",
+    "gefs": "noaa-gefs-forecast-16-day-0-5-degree-virtual",
     "gefs-extended": "noaa-gefs-forecast-35-day-0-5-degree-virtual",
 }
+IFS_ENS_SHORT_DATASET = "ecmwf-ifs-ens-forecast-6-day-0-25-degree-virtual"
 LEVELS = (850, 700, 500)
 # Required rainfall was added later than the nominal AIFS archive start.
 # https://dynamical.org/catalog/ecmwf-aifs-single-forecast-virtual/validation/
-TRACKABLE_START = {"aifs": "2025022406", "gefs-extended": "2020100100"}
+TRACKABLE_START = {
+    "aifs": "2025022406",
+    "aifs-ens": "2025070106",
+    "ifs-ens": "2024040100",
+    "gfs": "2021050100",
+    "gefs": "2020100100",
+    "gefs-extended": "2020100100",
+}
+
+INTERVAL_RAIN_MODELS = {"gefs", "gefs-extended"}
+DETERMINISTIC_MODELS = {"aifs", "gfs"}
 
 
 def transient_read(call, attempts=6):
@@ -47,11 +63,17 @@ def transient_read(call, attempts=6):
             time.sleep(delay)
 
 
-def open_groups(model: str):
+def dataset_for(model: str, cycle: str | None = None) -> str:
+    if model == "ifs-ens" and cycle and cycle[-2:] in {"06", "18"}:
+        return IFS_ENS_SHORT_DATASET
+    return DATASETS[model]
+
+
+def open_groups(model: str, cycle: str | None = None):
     import dynamical_catalog
 
     # Resolve the current storage/version through STAC, never a pinned bucket.
-    dataset = DATASETS[model]
+    dataset = dataset_for(model, cycle)
     return (
         dynamical_catalog.open(dataset, chunks=None),
         dynamical_catalog.open(dataset, group="pressure_level", chunks=None),
@@ -78,10 +100,14 @@ def cumulative_rain(values: np.ndarray, steps: list[int], model: str) -> np.ndar
     if not np.isfinite(values).all() or np.min(values) < -.01:
         raise ValueError("Missing or negative precipitation in a required interval")
     values = np.maximum(values, 0)
-    if model == "gefs-extended":
+    if model in INTERVAL_RAIN_MODELS:
         return np.cumsum(values, axis=0, dtype=np.float32)
-    if np.min(np.diff(values, axis=0)) < -.05:
-        raise ValueError("AIFS run-total rainfall resets within the requested cycle")
+    # The GFS virtual GRIB occasionally rounds a cumulative value down by one
+    # 1/16-mm packing increment at an isolated cell.  Preserve a strict check
+    # against material resets, then restore monotonic cumulative rainfall.
+    tolerance = .125 if model == "gfs" else .05
+    if np.min(np.diff(values, axis=0)) < -tolerance:
+        raise ValueError(f"{model} run-total rainfall resets within the requested cycle")
     return np.maximum.accumulate(values, axis=0)
 
 
@@ -96,7 +122,12 @@ def regional_field(variable, selection: dict, lats: np.ndarray, lons: np.ndarray
 def probe_availability(surface, model: str, cycle: str, horizon: int) -> dict:
     """Coordinates can be preallocated before all GEFS extension files arrive."""
     steps = sorted({6, horizon} | ({390} if model == "gefs-extended" and horizon > 384 else set()))
-    members = list(range(31)) if model == "gefs-extended" else [None]
+    members = (
+        list(range(31)) if model in INTERVAL_RAIN_MODELS
+        else list(range(1, 51)) if model == "ifs-ens"
+        else list(range(51)) if model == "aifs-ens"
+        else [None]
+    )
     stamp = np.datetime64(datetime.strptime(cycle, "%Y%m%d%H"), "ns")
     field = surface["pressure_reduced_to_mean_sea_level"]
 
@@ -115,7 +146,7 @@ def probe_availability(surface, model: str, cycle: str, horizon: int) -> dict:
 
     with ThreadPoolExecutor(max_workers=min(8, len(members))) as pool:
         flags = list(pool.map(present, members))
-    minimum = 22 if model == "gefs-extended" else 1
+    minimum = max(3, math.ceil(len(members) * .7)) if len(members) > 1 else 1
     return {"cycle": cycle, "horizon": horizon, "sampled_steps": steps,
             "members_present": sum(flags), "members_expected": len(members),
             "complete": sum(flags) >= minimum}
@@ -128,25 +159,28 @@ def read_member(model: str, cycle: str, member: str, steps: list[int],
         raise ValueError(model)
     if cycle < TRACKABLE_START[model]:
         raise ValueError(f"{model} lacks the complete frozen-tracker inputs before {TRACKABLE_START[model]}")
-    if model == "aifs" and member != "det":
-        raise ValueError("AIFS Single has only the deterministic member")
-    if model == "gefs-extended" and not (
-        member == "c00" or member.startswith("p") and member[1:].isdigit() and 1 <= int(member[1:]) <= 30
-    ):
-        raise ValueError(f"Invalid GEFS member {member}")
+    if model in DETERMINISTIC_MODELS and member != "det":
+        raise ValueError(f"{model} has only the deterministic member")
+    if model not in DETERMINISTIC_MODELS:
+        maximum = 30 if model in INTERVAL_RAIN_MODELS else 50
+        allow_control = model != "ifs-ens"
+        if not ((allow_control and member == "c00") or (
+            member.startswith("p") and member[1:].isdigit() and 1 <= int(member[1:]) <= maximum
+        )):
+            raise ValueError(f"Invalid {model} member {member}")
     if steps != list(range(0, steps[-1] + 1, 6)):
         raise ValueError("Require complete six-hourly lead times beginning at zero")
-    surface, pressure = groups if groups is not None else open_groups(model)
+    surface, pressure = groups if groups is not None else open_groups(model, cycle)
     stamp = np.datetime64(datetime.strptime(cycle, "%Y%m%d%H"), "ns")
     selection = {"init_time": stamp}
-    if model == "gefs-extended":
-        if not cycle.endswith("00"):
+    if model not in DETERMINISTIC_MODELS:
+        if model == "gefs-extended" and not cycle.endswith("00"):
             raise ValueError("Extended GEFS is initialized at 00 UTC only")
         selection["ensemble_member"] = 0 if member == "c00" else int(member[1:])
     # Exact initialization, pressure levels and leads: never select a nearby run.
     surface = surface.sel(selection)
     pressure = pressure.sel(selection).sel(pressure_level=list(LEVELS))
-    rain_name = "total_precipitation_surface" if model == "gefs-extended" else "total_precipitation_run_total_surface"
+    rain_name = "total_precipitation_surface" if model in INTERVAL_RAIN_MODELS else "total_precipitation_run_total_surface"
     specs = {
         "mslp": (surface["pressure_reduced_to_mean_sea_level"], "pressure"),
         "u10": (surface["wind_u_10m"], "wind"),
@@ -185,9 +219,9 @@ def read_member(model: str, cycle: str, member: str, steps: list[int],
     arrays = {key: np.stack([frame[key] for frame in frames]) for key in specs}
     arrays["rain"] = cumulative_rain(arrays["rain"], steps, model)
     metadata = {
-        "schema": "mla-dynamical-member-v1", "dataset": DATASETS[model],
+        "schema": "mla-dynamical-member-v1", "dataset": dataset_for(model, cycle),
         "model": model, "cycle": cycle, "member": member, "steps": steps,
-        "rainfall": "six-hour interval totals accumulated" if model == "gefs-extended" else "run-total accumulation",
+        "rainfall": "six-hour interval totals accumulated" if model in INTERVAL_RAIN_MODELS else "run-total accumulation",
         "units": {"mslp": "hPa", "rain": "mm", "wind": "m s-1"},
         "finite_fraction": {key: float(np.isfinite(value).mean()) for key, value in arrays.items()},
     }
@@ -205,7 +239,7 @@ def main():
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--availability", action="store_true")
     args = parser.parse_args()
-    groups = open_groups(args.model)
+    groups = open_groups(args.model, args.cycle)
     if args.availability:
         if not args.cycle:
             parser.error("availability requires --cycle")
@@ -213,9 +247,13 @@ def main():
         return
     if args.inventory:
         surface, pressure = groups
+        cycles = [str(value) for value in surface.init_time.values]
+        if args.model == "ifs-ens":
+            short_surface, _ = open_groups("ifs-ens", "2000010106")
+            cycles = sorted(set(cycles) | {str(value) for value in short_surface.init_time.values})
         print(json.dumps({
             "dataset": DATASETS[args.model],
-            "cycles": [str(value) for value in surface.init_time.values],
+            "cycles": cycles,
             "steps": (surface.lead_time.values / np.timedelta64(1, "h")).astype(int).tolist(),
             "members": surface.ensemble_member.values.tolist() if "ensemble_member" in surface.coords else ["det"],
             "pressure_levels": pressure.pressure_level.values.tolist(),

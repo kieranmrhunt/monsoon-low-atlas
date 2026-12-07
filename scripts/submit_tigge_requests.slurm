@@ -22,6 +22,6 @@ exec "$PYTHON" -m forecast_pipeline.submit_tigge_requests \
   --plan "$PLAN" \
   --run-root "$RUN_ROOT" \
   --public-root "$PUBLIC_ROOT" \
-  --capacity "${LPS_TIGGE_REMOTE_CAPACITY:-20}" \
-  --max-submissions "${LPS_TIGGE_SUBMISSIONS_PER_PUMP:-20}" \
+  --capacity "${LPS_TIGGE_REMOTE_CAPACITY:-1}" \
+  --max-submissions "${LPS_TIGGE_SUBMISSIONS_PER_PUMP:-1}" \
   --initial-cursor "${LPS_TIGGE_INITIAL_CURSOR:-809}"

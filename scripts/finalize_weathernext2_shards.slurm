@@ -14,6 +14,8 @@ ATLAS_ROOT="${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is required}"
 RUN_ROOT="${1:?run root is required}"
 CYCLES="${2:?comma-separated cycles are required}"
 TARGET="${3:-/home/users/kieran/incompass/public/kieran/track_data/LPS/atlas-forecasts-v1}"
+MODE="${4:-recent}"
+[[ "$MODE" == recent || "$MODE" == archive ]] || exit 2
 PYTHON="${LPS_FORECAST_PYTHON:-/home/users/kieran/miniconda3/envs/py311/bin/python}"
 BUILD_MANIFEST="$ATLAS_ROOT/assets/atlas-build-manifest.json"
 CORE_NAME="$("$PYTHON" -c "import json; print(json.load(open('$BUILD_MANIFEST'))['core'])")"
@@ -33,11 +35,18 @@ for CYCLE in "${CYCLE_VALUES[@]}"; do
     --members "$MEMBER_ROOT" \
     --output-root "$STAGING" \
     --atlas-core "$ATLAS_ROOT/assets/$CORE_NAME"
-  "$PYTHON" -m forecast_pipeline.merge_runs \
-    --target "$TARGET" \
-    --run-root "$STAGING" \
-    --partial \
-    --keep-staging
+  if [[ "$MODE" == archive ]]; then
+    "$PYTHON" -m forecast_pipeline.merge_archives \
+      --target "$TARGET" \
+      --collection archive \
+      "$STAGING"
+  else
+    "$PYTHON" -m forecast_pipeline.merge_runs \
+      --target "$TARGET" \
+      --run-root "$STAGING" \
+      --partial \
+      --keep-staging
+  fi
   SUCCESS=$((SUCCESS + 1))
 done
 (( SUCCESS > 0 ))

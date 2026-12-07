@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import io
+import hashlib
 import logging
 import math
 import os
@@ -48,6 +49,7 @@ from .forecast_core import (
 )
 from .v56_tracking import parameter_sha256, track_forecast_member
 from .versions import model_version
+from .tigge_inputs import retain_grib, retained_input
 
 
 LOGGER = logging.getLogger("mla.forecast.sources")
@@ -1197,10 +1199,17 @@ class BadcUkmoAdapter(BaseAdapter):
         if cycle.hour not in {0, 12}:
             return False
         try:
+            required_steps = set(range(0, horizon + 1, 6))
             for field_name in self.FIELD_NAMES.values():
                 for area in self.AREAS:
                     path = self._field_path(cycle, field_name, area, horizon)
                     _validate_local_grib_cycle(path, cycle)
+                    # The filename can advertise +144 h while its messages
+                    # stop at +138 h.  Audit the actual lead axis before a
+                    # cycle is submitted as complete.
+                    records = _read_local_grib(path, cycle, horizon)
+                    if not required_steps.issubset({record.end_step for record in records}):
+                        return False
             for field_name in ("accumulated_dynamic_rain", "accumulated_convective_rain"):
                 for area in self.AREAS:
                     path = self._field_path(cycle, field_name, area, horizon)
@@ -2053,6 +2062,8 @@ class TiggeAdapter(BaseAdapter):
     @staticmethod
     def _read_fields(paths: Sequence[Path], cycle: datetime) -> dict[tuple[str, int, str, int], GridField]:
         output: dict[tuple[str, int, str, int], GridField] = {}
+        message_digests: dict[tuple[str, int, str, int], bytes] = {}
+        identical_duplicates = 0
         for path in paths:
             with path.open("rb") as stream:
                 while True:
@@ -2078,13 +2089,29 @@ class TiggeAdapter(BaseAdapter):
                             level = int(codes_get(handle, "level"))
                         except Exception:
                             level = 0
-                        field = decode_grib_message(bytes(codes_get_message(handle)))
+                        key = (member, step, short_name, level)
+                        message = bytes(codes_get_message(handle))
+                        digest = hashlib.sha256(message).digest()
+                        if key in output:
+                            # Some ECDS results repeat complete GRIB messages
+                            # (e.g. ECCC 2016-07-09 12 UTC). Only identical raw
+                            # messages are safe to ignore: comparing resampled
+                            # float32 arrays could hide different metadata or
+                            # values outside the tracker grid.
+                            if message_digests[key] != digest:
+                                raise DownloadError(f"Conflicting duplicate TIGGE field {key} in {path}")
+                            identical_duplicates += 1
+                            continue
+                        field = decode_grib_message(message)
+                        output[key] = field
+                        message_digests[key] = digest
                     finally:
                         codes_release(handle)
-                    key = (member, step, short_name, level)
-                    if key in output:
-                        raise DownloadError(f"Duplicate TIGGE field {key} in {path}")
-                    output[key] = field
+        if identical_duplicates:
+            LOGGER.warning(
+                "Ignored %d byte-identical duplicate TIGGE GRIB messages for %s; retained %d unique fields",
+                identical_duplicates, cycle_id(cycle), len(output),
+            )
         return output
 
     @staticmethod
@@ -2197,10 +2224,16 @@ class TiggeAdapter(BaseAdapter):
         cached_paths = self._cma_cache_paths(cycle)
         if cached_paths:
             fields = self._read_fields(cached_paths, cycle)
+            for path in cached_paths:
+                retain_grib(path, self.definition.id, cycle_id(cycle), provider="CMA TIGGE cache")
         else:
+            request = self.ecds_request(cycle, steps)
             ecds_cache_path = self._ecds_cache_path(cycle)
+            if ecds_cache_path is None or not ecds_cache_path.is_file():
+                ecds_cache_path = retained_input(self.definition.id, cycle_id(cycle), request) or ecds_cache_path
             if ecds_cache_path is not None and ecds_cache_path.is_file():
                 fields = self._read_fields([ecds_cache_path], cycle)
+                retain_grib(ecds_cache_path, self.definition.id, cycle_id(cycle), request=request)
             else:
                 with tempfile.TemporaryDirectory(
                     prefix=f"mla-tigge-{cycle_id(cycle)}-"
@@ -2228,6 +2261,7 @@ class TiggeAdapter(BaseAdapter):
                             ("pl", "sfc"),
                         )
                         fields = self._read_fields([target], cycle)
+                        retain_grib(target, self.definition.id, cycle_id(cycle), request=request)
                         if ecds_cache_path is not None:
                             os.replace(target, ecds_cache_path)
                     finally:
@@ -3703,11 +3737,19 @@ class EcmwfAdapter(BaseAdapter):
 
 
 def adapter_for(model: str, *, workers: int = 16, archive_root: str | None = None) -> BaseAdapter:
-    if model in {"gefs-extended", "aifs"}:
+    if model in {"gefs-extended", "aifs", "aifs-ens", "ifs-ens", "gfs", "gefs"}:
         if archive_root:
+            if model in {"gfs", "gefs"}:
+                return NcepAdapter(model, workers=workers, archive_root=archive_root)
             raise ValueError("Dynamical archive sources use STAC discovery, not archive_root")
-        from .dynamical import AifsHybridAdapter, DynamicalAdapter
-        return AifsHybridAdapter(workers=workers) if model == "aifs" else DynamicalAdapter(model, workers=workers)
+        from .dynamical import AifsHybridAdapter, DynamicalAdapter, EcmwfDynamicalHybridAdapter, NcepDynamicalHybridAdapter
+        if model == "aifs":
+            return AifsHybridAdapter(workers=workers)
+        if model in {"aifs-ens", "ifs-ens"}:
+            return EcmwfDynamicalHybridAdapter(model, workers=workers)
+        if model in {"gfs", "gefs"}:
+            return NcepDynamicalHybridAdapter(model, workers=workers)
+        return DynamicalAdapter(model, workers=workers)
     if model == "weathernext2":
         if archive_root:
             raise ValueError("WeatherNext 2 uses its fixed authenticated Google Cloud Storage Zarr")

@@ -9,9 +9,9 @@ from unittest.mock import patch
 import numpy as np
 import xarray as xr
 
-from forecast_pipeline.dynamical_reader import cumulative_rain, read_member, regional_field, unit_factor, transient_read, probe_availability
-from forecast_pipeline.dynamical import AifsHybridAdapter, DynamicalAdapter, load_arrays
-from forecast_pipeline.plan_dynamical import planned_cycles
+from forecast_pipeline.dynamical_reader import cumulative_rain, dataset_for, read_member, regional_field, unit_factor, transient_read, probe_availability
+from forecast_pipeline.dynamical import AifsHybridAdapter, DynamicalAdapter, EcmwfDynamicalHybridAdapter, NcepDynamicalHybridAdapter, load_arrays
+from forecast_pipeline.plan_dynamical import pending_from_rows, planned_cycles, rows_from_prior_plan
 from forecast_pipeline.forecast_core import GRID_LATS, GRID_LONS
 from forecast_pipeline.sources import adapter_for, available_forecast_steps
 from forecast_pipeline.plan_recent import planned_recent_cycles
@@ -22,12 +22,12 @@ def synthetic_groups(model="aifs"):
     coords = {"init_time": [np.datetime64("2025-07-12T00")],
               "lead_time": np.array([0, 6, 12], dtype="timedelta64[h]"),
               "latitude": [21., 20.], "longitude": [80., 81.]}
-    if model == "gefs-extended":
+    if model not in {"aifs", "gfs"}:
         coords["ensemble_member"] = [0, 1]
     dims = list(coords)
     shape = tuple(len(coords[name]) for name in dims)
     base = np.ones(shape, dtype=np.float32)
-    rain = "total_precipitation_surface" if model == "gefs-extended" else "total_precipitation_run_total_surface"
+    rain = "total_precipitation_surface" if model in {"gefs", "gefs-extended"} else "total_precipitation_run_total_surface"
     surface = xr.Dataset({
         "pressure_reduced_to_mean_sea_level": (dims, base * 100000, {"units": "Pa"}),
         "wind_u_10m": (dims, base * 3, {"units": "m s-1"}),
@@ -71,6 +71,23 @@ class DynamicalTests(unittest.TestCase):
         existing["archive"][0]["weather_fields"] = []
         self.assertEqual(len(planned_cycles(inventory, start, end, existing)[1]), 1)
 
+    def test_retry_planner_reuses_only_a_matching_audited_interval(self):
+        start = datetime(2026, 6, 1, tzinfo=UTC)
+        end = datetime(2026, 6, 30, 23, 59, tzinfo=UTC)
+        prior = {"schema": "mla-dynamical-plan-v1", "mode": "archive", "models": ["gfs"],
+                 "start_utc": "2026-06-01T00:00:00Z", "end_utc": "2026-06-30T23:59:00Z",
+                 "cycles": [
+                     {"model": "gfs", "cycle": "2026060100", "cycle_utc": "2026-06-01T00:00:00Z", "horizon_hours": 384},
+                     {"model": "gfs", "cycle": "2026060106", "cycle_utc": "2026-06-01T06:00:00Z", "horizon_hours": 384},
+                 ]}
+        rows = rows_from_prior_plan(prior, ["gfs"], start, end, {6})
+        self.assertEqual([row["cycle"] for row in rows], ["2026060106"])
+        self.assertEqual(pending_from_rows(rows, {"archive": []}), rows)
+        with self.assertRaisesRegex(ValueError, "date interval"):
+            rows_from_prior_plan(prior, ["gfs"], start, datetime(2026, 7, 1, tzinfo=UTC))
+        with self.assertRaisesRegex(ValueError, "models"):
+            rows_from_prior_plan(prior, ["gefs"], start, end)
+
     def test_reader_rejects_known_missing_precipitation_before_network_access(self):
         with self.assertRaisesRegex(ValueError, "complete frozen-tracker inputs"):
             read_member("aifs", "2024040100", "det", [0, 6], np.array([20.]), np.array([80.]))
@@ -99,8 +116,15 @@ class DynamicalTests(unittest.TestCase):
         interval = np.array([np.nan, 2, 3], dtype=np.float32)[:, None, None]
         np.testing.assert_array_equal(cumulative_rain(interval, [0, 6, 12], "gefs-extended").ravel(), [0, 2, 5])
         np.testing.assert_array_equal(cumulative_rain(interval, [0, 6, 12], "aifs").ravel(), [0, 2, 3])
+        np.testing.assert_array_equal(
+            cumulative_rain(np.array([0, 2, 2 - 1 / 16], dtype=np.float32)[:, None, None],
+                            [0, 6, 12], "gfs").ravel(), [0, 2, 2],
+        )
         with self.assertRaises(ValueError):
             cumulative_rain(np.array([0, 3, 1])[:, None, None], [0, 6, 12], "aifs")
+        with self.assertRaises(ValueError):
+            cumulative_rain(np.array([0, 2, 1], dtype=np.float32)[:, None, None],
+                            [0, 6, 12], "gfs")
         with self.assertRaises(ValueError):
             cumulative_rain(interval, [0, 6, 18], "gefs-extended")
         with self.assertRaises(ValueError):
@@ -114,13 +138,15 @@ class DynamicalTests(unittest.TestCase):
             unit_factor("kg m-2 s-1", "rain")
 
     def test_reads_correct_cycle_member_grid_and_levels(self):
-        for model, member in (("aifs", "det"), ("gefs-extended", "p01")):
+        for model, member in (("aifs", "det"), ("gfs", "det"),
+                              ("gefs", "p01"), ("gefs-extended", "p01"),
+                              ("aifs-ens", "c00"), ("ifs-ens", "p01")):
             with self.subTest(model=model):
                 arrays, metadata = read_member(model, "2025071200", member, [0, 6, 12],
                     np.array([20., 21.]), np.array([80., 81.]), groups=synthetic_groups(model))
                 self.assertEqual(arrays["mslp"].shape, (3, 2, 2))
                 np.testing.assert_allclose(arrays["mslp"], 1000)
-                np.testing.assert_allclose(arrays["rain"][-1], 4 if model == "gefs-extended" else 2)
+                np.testing.assert_allclose(arrays["rain"][-1], 4 if model in {"gefs", "gefs-extended"} else 2)
                 self.assertEqual(metadata["member"], member)
                 self.assertEqual(metadata["finite_fraction"]["u850"], 1)
 
@@ -149,6 +175,32 @@ class DynamicalTests(unittest.TestCase):
         self.assertEqual([row["cycle"] for row in rows], ["2026100500", "2026100400", "2026100300", "2026100200"])
         self.assertIsInstance(adapter_for("gefs-extended"), DynamicalAdapter)
         self.assertIsInstance(adapter_for("aifs"), AifsHybridAdapter)
+        for model, count in (("aifs-ens", 51), ("ifs-ens", 50)):
+            adapter = adapter_for(model)
+            self.assertIsInstance(adapter, EcmwfDynamicalHybridAdapter)
+            self.assertEqual(len(adapter.archive._member_ids(None)), count)
+            self.assertEqual(adapter.archive._member_ids(1), ["c00" if model == "aifs-ens" else "p01"])
+        for model, count in (("gfs", 1), ("gefs", 31)):
+            adapter = adapter_for(model)
+            self.assertIsInstance(adapter, NcepDynamicalHybridAdapter)
+            self.assertEqual(len(adapter.archive._member_ids(None)), count)
+
+    def test_ifs_ensemble_planner_keeps_short_and_full_cycles_distinct(self):
+        inventory = {"ifs-ens": {"cycles": ["2026-06-01T00:00:00", "2026-06-01T06:00:00",
+                                              "2026-06-01T12:00:00", "2026-06-01T18:00:00"],
+                                 "steps": list(range(0, 361, 6))}}
+        start, end = datetime(2026, 6, 1, tzinfo=UTC), datetime(2026, 6, 2, tzinfo=UTC)
+        rows, pending = planned_cycles(inventory, start, end, {"archive": []})
+        self.assertEqual([row["cycle"] for row in rows],
+                         ["2026060100", "2026060106", "2026060112", "2026060118"])
+        self.assertEqual([row["horizon_hours"] for row in rows], [360, 144, 360, 144])
+        self.assertEqual(len(pending), 4)
+        short, _ = planned_cycles(inventory, start, end, {"archive": []}, {6, 18})
+        self.assertEqual([row["cycle"] for row in short], ["2026060106", "2026060118"])
+        self.assertEqual(dataset_for("ifs-ens", "2026060106"),
+                         "ecmwf-ifs-ens-forecast-6-day-0-25-degree-virtual")
+        self.assertEqual(dataset_for("ifs-ens", "2026060100"),
+                         "ecmwf-ifs-ens-forecast-15-day-0-25-degree-virtual")
 
     def test_aifs_preserves_live_route_and_labels_experimental_history(self):
         adapter = AifsHybridAdapter()

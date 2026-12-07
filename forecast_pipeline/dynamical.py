@@ -10,9 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .dynamical_reader import DATASETS, LEVELS, TRACKABLE_START
+from .dynamical_reader import DATASETS, LEVELS, TRACKABLE_START, dataset_for
 from .forecast_core import GRID_LATS, GRID_LONS, cycle_id, parse_cycle, relative_vorticity_x1e5, utc_now
-from .sources import BaseAdapter, DownloadError, EcmwfAdapter, MODEL_DEFINITIONS, available_forecast_steps
+from .sources import BaseAdapter, DownloadError, EcmwfAdapter, NcepAdapter, MODEL_DEFINITIONS, available_forecast_steps
 from .v56_tracking import track_forecast_member
 
 LOGGER = logging.getLogger("mla.forecast.dynamical")
@@ -36,7 +36,7 @@ def run_reader(*args: str, timeout: int = 1800) -> dict:
 def load_arrays(path: Path, model: str, cycle: str, member: str, steps: list[int]):
     with np.load(path, allow_pickle=False) as data:
         metadata = json.loads(str(data["metadata"]))
-        expected = {"schema": "mla-dynamical-member-v1", "dataset": DATASETS[model],
+        expected = {"schema": "mla-dynamical-member-v1", "dataset": dataset_for(model, cycle),
                     "model": model, "cycle": cycle, "member": member, "steps": steps}
         if any(metadata.get(key) != value for key, value in expected.items()):
             raise ValueError("Dynamical cache identity/lead axis mismatch")
@@ -109,7 +109,14 @@ class DynamicalAdapter(EcmwfAdapter):
         return None
 
     def _member_ids(self, member_limit):
-        values = ["det"] if self.definition.id == "aifs" else ["c00"] + [f"p{i:02d}" for i in range(1, 31)]
+        model = self.definition.id
+        if model in {"aifs", "gfs"}:
+            values = ["det"]
+        elif model == "ifs-ens":
+            values = [f"p{i:02d}" for i in range(1, 51)]
+        else:
+            maximum = 30 if model in {"gefs", "gefs-extended"} else 50
+            values = ["c00"] + [f"p{i:02d}" for i in range(1, maximum + 1)]
         return values if member_limit is None else values[:max(1, member_limit)]
 
     def _load_member(self, cycle, steps, member, indexes=None):
@@ -143,10 +150,12 @@ class DynamicalAdapter(EcmwfAdapter):
 
     def _payload(self, *args, **kwargs):
         payload = super()._payload(*args, **kwargs)
+        dataset = dataset_for(self.definition.id, str(payload["cycle"]))
         payload["source"].update({
             "service": "dynamical.org virtual GRIB archive",
-            "url": f"https://dynamical.org/catalog/{DATASETS[self.definition.id]}/",
-            "dataset": DATASETS[self.definition.id],
+            "url": f"https://dynamical.org/catalog/{dataset}/",
+            "dataset": dataset,
+            "native_grid_degrees": 0.5 if self.definition.id in {"gefs", "gefs-extended"} else 0.25,
             "retrieval": "STAC-discovered Icechunk; original-provider GRIB ranges; common 1-degree atlas grid",
         })
         if self.definition.id == "gefs-extended":
@@ -154,12 +163,40 @@ class DynamicalAdapter(EcmwfAdapter):
         return payload
 
 
-class AifsHybridAdapter(EcmwfAdapter):
-    """Preserve the fast live feed, use dynamical.org for historical cycles."""
+class EcmwfDynamicalHybridAdapter(EcmwfAdapter):
+    """Preserve the live ECMWF feed; use the historical STAC archive for old cycles."""
+
+    def __init__(self, model: str, workers: int = 4):
+        super().__init__(model, workers=workers)
+        self.archive = DynamicalAdapter(model, workers=workers)
+
+    def historical(self, requested: str) -> bool:
+        return requested != "latest" and parse_cycle(requested) < utc_now() - timedelta(days=4)
+
+    def resolve_available_cycle(self, requested):
+        if self.historical(requested):
+            return self.archive.resolve_available_cycle(requested)
+        return super().resolve_available_cycle(requested)
+
+    def build(self, requested, steps, member_limit=None):
+        if self.historical(requested):
+            return self.archive.build(requested, steps, member_limit)
+        return super().build(requested, steps, member_limit)
+
+
+class AifsHybridAdapter(EcmwfDynamicalHybridAdapter):
+    """Backwards-compatible AIFS Single hybrid adapter."""
 
     def __init__(self, workers: int = 4):
         super().__init__("aifs", workers=workers)
-        self.archive = DynamicalAdapter("aifs", workers=workers)
+
+
+class NcepDynamicalHybridAdapter(NcepAdapter):
+    """Keep the live NOAA feed and use the historical virtual archive for old cycles."""
+
+    def __init__(self, model: str, workers: int = 4):
+        super().__init__(model, workers=workers)
+        self.archive = DynamicalAdapter(model, workers=workers)
 
     def historical(self, requested: str) -> bool:
         return requested != "latest" and parse_cycle(requested) < utc_now() - timedelta(days=4)

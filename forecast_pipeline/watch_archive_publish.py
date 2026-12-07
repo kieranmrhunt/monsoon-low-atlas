@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import subprocess
@@ -24,6 +25,18 @@ from .update import read_manifest
 
 
 LOGGER = logging.getLogger("mla.forecast.watch_archive_publish")
+
+
+def read_target_manifest(path: Path) -> dict[str, Any]:
+    """Retry transient filesystem handle loss while a publisher replaces the manifest."""
+    for attempt in range(5):
+        try:
+            return read_manifest(path)
+        except OSError as error:
+            if error.errno != errno.ESTALE or attempt == 4:
+                raise
+            time.sleep(min(2.0, 0.25 * 2 ** attempt))
+    raise AssertionError("unreachable")
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,7 +81,7 @@ def target_state(
     path = target / "manifest.json"
     if not path.exists():
         return {}, ""
-    manifest = read_manifest(path)
+    manifest = read_target_manifest(path)
     required_weather = required_weather_fields or set()
     available = {
         archive_key(entry): manifest_entry_horizon_hours(entry)
@@ -95,7 +108,7 @@ def update_progress(
     target.mkdir(parents=True, exist_ok=True)
     manifest_path = target / "manifest.json"
     with ManifestLock(target):
-        manifest = read_manifest(manifest_path)
+        manifest = read_target_manifest(manifest_path)
         expected_identity = (str(plan.get("generated_utc", "")), len(plan.get("cycles", [])))
         existing = manifest.get(manifest_key, {})
         existing_identity = (

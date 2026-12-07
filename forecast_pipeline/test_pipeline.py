@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import gzip
 import json
 import stat
@@ -88,7 +89,7 @@ from forecast_pipeline.v56_tracking import (
     rolling_24h,
 )
 from forecast_pipeline.versions import model_version
-from forecast_pipeline.watch_archive_publish import target_state, update_progress
+from forecast_pipeline.watch_archive_publish import read_target_manifest, target_state, update_progress
 
 
 class RecordingClient:
@@ -106,6 +107,20 @@ class StubVerifier:
 
 
 class ForecastPipelineContractTests(unittest.TestCase):
+
+    def test_progressive_publisher_retries_stale_manifest_handle(self) -> None:
+        path = Path("/unused/manifest.json")
+        with patch("forecast_pipeline.watch_archive_publish.read_manifest", side_effect=[
+            OSError(errno.ESTALE, "Stale file handle"), {"archive": []},
+        ]) as reader, patch("forecast_pipeline.watch_archive_publish.time.sleep") as sleeper:
+            self.assertEqual(read_target_manifest(path), {"archive": []})
+        self.assertEqual(reader.call_count, 2)
+        sleeper.assert_called_once()
+
+        with patch("forecast_pipeline.watch_archive_publish.read_manifest", side_effect=OSError(errno.EACCES, "denied")), patch("forecast_pipeline.watch_archive_publish.time.sleep") as sleeper:
+            with self.assertRaises(OSError):
+                read_target_manifest(path)
+        sleeper.assert_not_called()
 
     def test_archive_verification_is_one_to_one_within_each_member(self) -> None:
         verifier = AtlasVerifier.__new__(AtlasVerifier)
@@ -377,6 +392,17 @@ class ForecastPipelineContractTests(unittest.TestCase):
             self.assertFalse(adapter.cycle_complete(cycle, 144))
         validate.assert_called_once_with(Path("/unused/file.grib"), cycle)
 
+    def test_badc_cycle_complete_rejects_missing_lead_despite_filename(self) -> None:
+        adapter = BadcUkmoAdapter(root="/unused")
+        cycle = datetime(2026, 9, 16, 0, tzinfo=UTC)
+        records = [SimpleNamespace(end_step=step) for step in range(0, 139, 6)]
+        with (
+            patch.object(adapter, "_field_path", return_value=Path("/unused/file_000144.grib")),
+            patch("forecast_pipeline.sources._validate_local_grib_cycle"),
+            patch("forecast_pipeline.sources._read_local_grib", return_value=records),
+        ):
+            self.assertFalse(adapter.cycle_complete(cycle, 144))
+
     def test_recent_cleanup_never_removes_long_term_archive_assets(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -467,6 +493,13 @@ class ForecastPipelineContractTests(unittest.TestCase):
         }
         self.assertTrue(merge_archives.archive_entry_improves(existing, enriched, True))
         self.assertFalse(merge_archives.archive_entry_improves(enriched, existing, True))
+        more_members = {**existing, "members_available": 64}
+        fewer_members = {**existing, "members_available": 45}
+        self.assertTrue(merge_archives.archive_entry_improves(fewer_members, more_members, True))
+        self.assertFalse(merge_archives.archive_entry_improves(more_members, fewer_members, True))
+        self.assertFalse(merge_archives.archive_entry_improves(
+            {**more_members, "weather_fields": ["precipitation"]},
+            {**more_members, "members_available": 65, "weather_fields": []}, True))
 
     def test_archive_weather_plan_selects_only_missing_supported_fields(self) -> None:
         manifest = {

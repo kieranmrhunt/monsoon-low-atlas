@@ -29,6 +29,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--jobs", type=Path, required=True)
     parser.add_argument("--manifest-key", default="tigge_backfill")
     parser.add_argument("--cycles", help="comma-separated explicit YYYYMMDDHH cycles (QA/seeding)")
+    parser.add_argument("--all-cycles", action="store_true",
+                        help="audit every 00/12 UTC initialization in the start/end range without an ERA5 event list")
     parser.add_argument(
         "--models",
         default="tigge-ecmwf",
@@ -97,11 +99,21 @@ def main() -> None:
             atomic_write_json(args.save_constraints, constraint_rows)
     cycles: set[datetime] = set()
     selection_policy = "explicit QA/seed cycles"
+    if args.cycles and args.all_cycles:
+        raise ValueError("--cycles and --all-cycles cannot be combined")
     if args.cycles:
         cycles.update(
             datetime.strptime(value.strip(), "%Y%m%d%H").replace(tzinfo=UTC)
             for value in args.cycles.split(",") if value.strip()
         )
+    elif args.all_cycles:
+        if end < start or start.hour not in {0, 12} or end.hour not in {0, 12}:
+            raise ValueError("--all-cycles requires ordered 00/12 UTC start and end cycles")
+        cycle = start
+        while cycle <= end:
+            cycles.add(cycle)
+            cycle += timedelta(hours=12)
+        selection_policy = "every 00/12 UTC initialization in the requested interval, filtered by ECDS availability"
     else:
         if not args.atlas_core:
             raise ValueError("--atlas-core is required unless --cycles is supplied")

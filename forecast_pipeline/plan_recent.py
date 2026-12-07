@@ -7,7 +7,7 @@ import argparse
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .forecast_core import atomic_write_json, iso_z, manifest_entry_horizon_hours, utc_now
+from .forecast_core import atomic_write_json, iso_z, manifest_entry_horizon_hours, parse_cycle, utc_now
 from .sources import available_forecast_steps
 from .update import read_manifest
 
@@ -28,12 +28,19 @@ def recent_cycle_is_scheduled(model: str, cycle: datetime) -> bool:
 def planned_recent_cycles(
     manifest: dict,
     hours: int,
+    *,
+    through: datetime | None = None,
 ) -> list[dict[str, object]]:
-    """Build the expected rolling cycle inventory for every live model."""
+    """Plan a rolling window, or an explicit outage interval independent of stale latest entries."""
+
+    if hours < 0 or hours % 6:
+        raise ValueError("hours must be a non-negative multiple of six")
+    if through is not None and (through.hour % 6 or through.minute or through.second):
+        raise ValueError("through must be a six-hourly initialization time")
 
     cycles: list[dict[str, object]] = []
     for model, latest in sorted(manifest.get("latest", {}).items()):
-        newest = datetime.fromisoformat(str(latest["cycle_utc"]).replace("Z", "+00:00"))
+        newest = through or datetime.fromisoformat(str(latest["cycle_utc"]).replace("Z", "+00:00"))
         for offset in range(0, hours + 1, 6):
             cycle = newest - timedelta(hours=offset)
             if not recent_cycle_is_scheduled(model, cycle):
@@ -53,6 +60,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=Path, required=True)
     parser.add_argument("--hours", type=int, default=72)
+    parser.add_argument("--through", type=parse_cycle, help="explicit final initialization (YYYYMMDDHH) for outage recovery")
     parser.add_argument("--exclude-model", action="append", default=[])
     return parser.parse_args()
 
@@ -62,7 +70,7 @@ def main() -> None:
     manifest = read_manifest(args.manifest)
     excluded = set(args.exclude_model)
     cycles = [
-        item for item in planned_recent_cycles(manifest, args.hours)
+        item for item in planned_recent_cycles(manifest, args.hours, through=args.through)
         if item["model"] not in excluded
     ]
     available = {}
@@ -81,6 +89,7 @@ def main() -> None:
         "schema": "mla-forecast-recent-plan-v1",
         "generated_utc": iso_z(utc_now()),
         "window_hours": args.hours,
+        "through_utc": iso_z(args.through) if args.through else None,
         "excluded_models": sorted(excluded),
         "selection_policy": f"every six-hourly initialization through the preceding {args.hours} hours, reusing complete operational-archive assets before requesting any missing provider/model lead axis",
         "cycles": cycles,

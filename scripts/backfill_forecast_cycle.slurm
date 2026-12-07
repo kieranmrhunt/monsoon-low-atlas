@@ -71,9 +71,11 @@ elif [[ -n "$PUBLISH_TARGET" ]]; then
     "$OUTPUT"
 fi
 
-# Successful processing has a complete compact cycle asset, so retain the raw
-# ECDS file only when a task fails and might benefit from a cheap retry.
-if [[ -n "$RAW_CACHE_FILE" ]]; then
+# Remove only the expendable cache link, and only after permanent retention.
+# The private archive is outside .forecast-runs and survives plan cleanup.
+if [[ -n "$RAW_CACHE_FILE" && -f "$RAW_CACHE_FILE" ]]; then
+  "$PYTHON" -m forecast_pipeline.tigge_inputs \
+    --file "$RAW_CACHE_FILE" --model "$MODEL" --cycle "$CYCLE"
   rm -f "$RAW_CACHE_FILE"
   rmdir "$(dirname "$RAW_CACHE_FILE")" 2>/dev/null || true
   rmdir "$(dirname "$(dirname "$RAW_CACHE_FILE")")" 2>/dev/null || true

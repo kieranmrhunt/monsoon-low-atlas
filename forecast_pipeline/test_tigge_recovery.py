@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from copy import deepcopy
 import tempfile
 import unittest
@@ -11,13 +12,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import requests
+
 from forecast_pipeline.recover_tigge_jobs import (
     cached_result_valid,
     cycle_from_request,
     download_result,
     inspect_job,
+    inspect_jobs,
     is_full_cycle_request,
     normalized_md5,
+    planned_cycle_steps,
     multipart_metadata_valid,
     recent_successful_jobs,
     resolve_download_checksum,
@@ -25,9 +30,39 @@ from forecast_pipeline.recover_tigge_jobs import (
     unresolved_errors,
     write_jobs,
 )
+from forecast_pipeline.sources import TiggeAdapter
 
 
 class TiggeRecoveryTests(unittest.TestCase):
+    def test_missing_result_is_recorded_for_resubmission_but_server_errors_are_not(self):
+        request = TiggeAdapter("tigge-imd").ecds_request(datetime(2025, 7, 12, tzinfo=UTC), list(range(0, 25, 6)))
+        receipt = {"collection-id": "tigge-forecasts", "request": request,
+                   "created-at": "2026-10-22T00:00:00Z", "finished-at": "2026-10-22T02:00:00Z"}
+        for status in (404, 410, 403, 500):
+            response = requests.Response()
+            response.status_code = status
+            error = requests.HTTPError("result lookup failed", response=response)
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory, patch(
+                "forecast_pipeline.recover_tigge_jobs.get_json", side_effect=[receipt, error]
+            ):
+                kwargs = dict(wanted_models={"tigge-imd"}, public_root=Path(directory),
+                              cycle_steps={("tigge-imd", "2025071200"): tuple(range(0, 25, 6))})
+                if status in (404, 410):
+                    record = inspect_job({"jobID": "expired"}, "secret", **kwargs)
+                    self.assertTrue(record["result_expired"])
+                    self.assertEqual(record["job_id"], "expired")
+                    self.assertNotIn("asset_url", record)
+                else:
+                    with self.assertRaises(requests.HTTPError):
+                        inspect_job({"jobID": "not-expired"}, "secret", **kwargs)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        environment = patch.dict("os.environ", {"LPS_TIGGE_INPUT_ARCHIVE": directory.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+
     @staticmethod
     def multipart_fixture():
         chunks = [b"GRIB-first-part", b"different-second-part", b"7777"]
@@ -123,6 +158,10 @@ class TiggeRecoveryTests(unittest.TestCase):
                     target = download_result(record, root, attempts=1)
                     self.assertTrue(cached_result_valid(target, record))
                     self.assertEqual(target.read_bytes(), content)
+                    retained = Path(record["retained_path"])
+                    self.assertTrue(retained.is_file())
+                    target.unlink()
+                    self.assertEqual(retained.read_bytes(), content)
                 self.assertFalse(list(root.rglob("*.part")))
 
     def test_success_resolves_old_errors_and_failures_do_not_accumulate(self):
@@ -171,6 +210,122 @@ class TiggeRecoveryTests(unittest.TestCase):
         self.assertFalse(is_full_cycle_request(probe, "tigge-imd"))
         short = dict(full, step="0/6")
         self.assertFalse(is_full_cycle_request(short, "tigge-imd"))
+
+    def test_historical_cycles_recover_and_process_the_planned_lead_axis(self) -> None:
+        cases = [
+            ("tigge-ukmo", "2016070100", 0, 174),
+            ("tigge-kma", "2016070100", 0, 240),
+            ("tigge-mf", "2025071200", 0, 48),
+            ("tigge-jma", "2016070100", 6, 264),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps({"cycles": [
+                {"model": model, "cycle": cycle, "first_step_hours": first,
+                 "horizon_hours": last, "valid_time_count": (last-first)//6+1}
+                for model, cycle, first, last in cases
+            ]}))
+            axes = planned_cycle_steps(plan_path)
+            for model, cycle, first, last in cases:
+                with self.subTest(model=model):
+                    steps = tuple(range(first, last + 1, 6))
+                    request = TiggeAdapter(model).ecds_request(
+                        datetime.strptime(cycle, "%Y%m%d%H").replace(tzinfo=UTC), list(steps)
+                    )
+                    receipt = {"collection-id": "tigge-forecasts", "request": request,
+                               "created-at": "2026-10-01T00:00:00Z",
+                               "finished-at": "2026-10-02T00:00:00Z"}
+                    result = {"asset": {"value": {"href": "https://cache.invalid/all.grib",
+                                                 "file:size": 123, "file:checksum": "abc"}}}
+                    with patch("forecast_pipeline.recover_tigge_jobs.get_json", side_effect=[receipt, result]):
+                        records, errors = inspect_jobs(
+                            [{"jobID": "historical"}], "secret", wanted_models={model},
+                            public_root=root / "public", workers=1, cycle_steps=axes,
+                        )
+                    self.assertEqual(errors, [])
+                    self.assertEqual(len(records), 1)
+                    self.assertEqual(records[0]["first_step_hours"], first)
+                    self.assertEqual(records[0]["horizon_hours"], last)
+                    jobs = root / "jobs.tsv"
+                    write_jobs(jobs, records)
+                    self.assertEqual(jobs.read_text(), f"1\t{model}\t{cycle}\t{last}\t{first}\n")
+                    # Pre-fix inventory records have a receipt but no lead metadata.
+                    records[0].pop("first_step_hours")
+                    records[0].pop("horizon_hours")
+                    write_jobs(jobs, records)
+                    self.assertEqual(jobs.read_text(), f"1\t{model}\t{cycle}\t{last}\t{first}\n")
+                    # A short request is trusted only against this exact cycle's plan.
+                    self.assertFalse(is_full_cycle_request(request, model))
+                    for invalid in [
+                        dict(request, step="/".join(map(str, steps[:-1]))),
+                        dict(request, step="/".join(map(str, steps[1:]))),
+                        dict(request, step="/".join(map(str, steps[::2]))),
+                        dict(request, param="131/132", levtype="pl"),
+                        dict(request, levelist="850"),
+                        dict(request, type=["cf"]),
+                    ]:
+                        self.assertFalse(is_full_cycle_request(invalid, model, expected_steps=steps))
+
+    def test_plan_rejects_invalid_or_conflicting_lead_axes(self) -> None:
+        item = {"model": "tigge-ukmo", "cycle": "2016070100", "first_step_hours": 0,
+                "horizon_hours": 174, "valid_time_count": 30}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "plan.json"
+            for bad in [dict(item, first_step_hours=-6), dict(item, horizon_hours=175),
+                        dict(item, valid_time_count=29), dict(item, horizon_hours=366),
+                        dict(item, horizon_hours=6, valid_time_count=2)]:
+                path.write_text(json.dumps({"cycles": [bad]}))
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    planned_cycle_steps(path)
+            path.write_text(json.dumps({"cycles": [item, dict(item, horizon_hours=168, valid_time_count=29)]}))
+            with self.assertRaisesRegex(ValueError, "Conflicting"):
+                planned_cycle_steps(path)
+
+    def test_short_receipt_does_not_borrow_another_cycles_plan(self) -> None:
+        request = TiggeAdapter("tigge-ukmo").ecds_request(
+            datetime(2016, 7, 2, tzinfo=UTC), list(range(0, 175, 6))
+        )
+        receipt = {"collection-id": "tigge-forecasts", "request": request}
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "forecast_pipeline.recover_tigge_jobs.get_json", return_value=receipt
+        ) as query:
+            record = inspect_job({"jobID": "probe"}, "secret", wanted_models={"tigge-ukmo"},
+                                 public_root=Path(directory),
+                                 cycle_steps={("tigge-ukmo", "2016070100"): tuple(range(0, 175, 6))})
+            self.assertIsNone(record)
+            query.assert_called_once()
+
+    def test_successful_cache_hit_without_finished_time_can_be_recovered(self) -> None:
+        request = TiggeAdapter("tigge-ukmo").ecds_request(
+            datetime(2016, 7, 1, tzinfo=UTC), list(range(0, 175, 6))
+        )
+        original = {"collection-id": "tigge-forecasts", "request": request,
+                    "created-at": "2026-10-01T00:00:00Z", "finished-at": "2026-10-02T00:00:00Z"}
+        cached = dict(original, **{"created-at": "2026-10-03T00:00:00Z", "finished-at": None,
+                                   "updated-at": "2026-10-03T00:00:01Z"})
+        result = {"asset": {"value": {"href": "https://cache.invalid/all.grib",
+                                     "file:size": 123, "file:checksum": "abc"}}}
+        for has_updated in [True, False]:
+            receipt = dict(cached)
+            if not has_updated:
+                receipt.pop("updated-at")
+            with self.subTest(updated=has_updated), tempfile.TemporaryDirectory() as directory, patch(
+                "forecast_pipeline.recover_tigge_jobs.get_json", side_effect=[receipt, result, original, result]
+            ):
+                records, errors = inspect_jobs(
+                    [{"jobID": "cache-hit"}, {"jobID": "original"}], "secret",
+                    wanted_models={"tigge-ukmo"}, public_root=Path(directory), workers=1,
+                    cycle_steps={("tigge-ukmo", "2016070100"): tuple(range(0, 175, 6))},
+                )
+                self.assertEqual(errors, [])
+                self.assertEqual([r["job_id"] for r in records], ["original", "cache-hit"])
+                self.assertIsNone(records[-1]["finished_utc"])
+                self.assertEqual(records[-1]["result_available_utc"],
+                                 "2026-10-03T00:00:01Z" if has_updated else "2026-10-03T00:00:00Z")
+                jobs = Path(directory) / "jobs.tsv"
+                self.assertEqual(write_jobs(jobs, records), 1)
+                self.assertEqual(jobs.read_text(), "1\ttigge-ukmo\t2016070100\t174\t0\n")
 
     def test_recent_jobs_obey_inclusive_cutoff(self) -> None:
         payload = {

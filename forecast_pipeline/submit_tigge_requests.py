@@ -11,13 +11,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .forecast_core import atomic_write_json, iso_z, parse_cycle
+from .forecast_core import ManifestLock, atomic_write_json, iso_z, parse_cycle
 from .recover_tigge_jobs import (
+    JOBS_URL,
     credentials,
+    get_json,
     staged_cycle_complete,
 )
 from .sources import TiggeAdapter
@@ -27,6 +32,8 @@ from .update import read_manifest
 SCHEMA = "mla-ecds-tigge-submit-state-v1"
 ACTIVE_STATUSES = {"accepted", "running"}
 TERMINAL_FAILURES = {"failed", "rejected"}
+TERMINAL_STATUSES = TERMINAL_FAILURES | {"successful", "dismissed", "deleted"}
+ReceiptLoader = Callable[[str], dict[str, Any]]
 
 
 def _load_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
@@ -35,20 +42,148 @@ def _load_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _job_payload(client: Any) -> list[dict[str, Any]]:
-    # Asking only for live jobs is both faster and, critically, does not call
-    # get_receipt(): that method waits until an accepted request completes.
-    payload = client.get_jobs(
-        limit=100,
+def _job_payload(
+    client: Any,
+    statuses: set[str] = ACTIVE_STATUSES,
+    *,
+    wanted_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Read complete account-wide pages, without waiting for any job to finish."""
+    page = client.get_jobs(
+        limit=1000,
         sortby="-created",
-        status=sorted(ACTIVE_STATUSES),
-    ).json
-    jobs = payload.get("jobs", []) if isinstance(payload, dict) else []
-    return [
-        dict(job)
-        for job in jobs
-        if str(job.get("processID", TiggeAdapter.DATASET)) == TiggeAdapter.DATASET
+        status=sorted(statuses),
+    )
+    output: dict[str, dict[str, Any]] = {}
+    for _ in range(100):
+        payload = page.json
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            raise RuntimeError("ECDS returned an invalid account job listing; refusing to submit")
+        jobs = payload["jobs"]
+        if not jobs:
+            return list(output.values())
+        before = len(output)
+        for job in jobs:
+            if not isinstance(job, dict) or not job.get("jobID"):
+                raise RuntimeError("ECDS returned a job without an ID; refusing to submit")
+            output[str(job["jobID"])] = dict(job)
+        if len(output) == before:
+            raise RuntimeError("ECDS job pagination made no progress; refusing to submit")
+        if wanted_ids is not None and wanted_ids.issubset(output):
+            return list(output.values())
+        page = page.next
+        if page is None:
+            return list(output.values())
+    raise RuntimeError("ECDS job listing exceeded the page limit; refusing to submit")
+
+
+def _safe_error(value: Any) -> str:
+    # Remote tracebacks can contain signed download URLs. They do not belong
+    # in the local scheduler summary or Slurm stdout.
+    return re.sub(r"https?://\S+", "[URL omitted]", str(value))[:2000]
+
+
+def _update_status(attempt: dict[str, Any], job: dict[str, Any], now: datetime) -> None:
+    status = str(job.get("status", "unknown")).lower()
+    attempt["status"] = status
+    attempt["status_checked_utc"] = iso_z(now)
+    finished = _parse_time(job.get("finished") or job.get("updated"))
+    if status in TERMINAL_STATUSES:
+        attempt.setdefault("finished_utc", iso_z(finished or now))
+
+
+def _failure_detail(attempt: dict[str, Any], receipt: dict[str, Any]) -> None:
+    message = _safe_error(receipt.get("traceback") or receipt.get("message") or "")
+    if not message:
+        raise ValueError("ECDS terminal receipt has no failure reason")
+    attempt["failure_message"] = message
+    attempt["failure_kind"] = (
+        "queue_limit" if TiggeAdapter._is_queue_limit_error(RuntimeError(message))
+        else "remote_failure"
+    )
+    finished = _parse_time(receipt.get("finished-at") or receipt.get("updated-at"))
+    if finished:
+        attempt["finished_utc"] = iso_z(finished)
+
+
+def _queue_backoff(state: dict[str, Any], rejected_at: datetime) -> None:
+    """One cooldown per rejection batch; historical receipts cannot extend it."""
+    previous = state.get("queue_backoff", {})
+    last = _parse_time(previous.get("last_rejection_utc"))
+    if last and rejected_at <= last:
+        return
+    streak = int(previous.get("streak", 0)) if last and rejected_at - last < timedelta(hours=6) else 0
+    minutes = min(240, 30 * 2 ** min(streak, 3))
+    state["queue_backoff"] = {
+        "last_rejection_utc": iso_z(rejected_at),
+        "until_utc": iso_z(rejected_at + timedelta(minutes=minutes)),
+        "streak": streak + 1,
+        "delay_minutes": minutes,
+    }
+
+
+def _reconcile_attempts(
+    client: Any,
+    state: dict[str, Any],
+    active_jobs: list[dict[str, Any]],
+    now: datetime,
+    receipt_loader: ReceiptLoader | None,
+    max_failure_details: int,
+) -> list[dict[str, str]]:
+    """Record terminal outcomes, including asynchronous quota rejections."""
+    by_id = {str(job["jobID"]): job for job in active_jobs}
+    unresolved = {
+        str(a["job_id"]) for a in state.get("attempts", [])
+        if a.get("job_id") and a.get("status") not in TERMINAL_STATUSES
+        and str(a["job_id"]) not in by_id
+    }
+    if unresolved:
+        by_id.update({
+            str(job["jobID"]): job
+            for job in _job_payload(client, TERMINAL_FAILURES | {"successful"}, wanted_ids=unresolved)
+        })
+    errors: list[dict[str, str]] = []
+    pending: dict[str, list[dict[str, Any]]] = {}
+    for attempt in state.get("attempts", []):
+        job_id = str(attempt.get("job_id", ""))
+        if job_id in by_id:
+            _update_status(attempt, by_id[job_id], now)
+        elif job_id in unresolved:
+            # Missing from a complete listing is not evidence of success or
+            # failure. Keep it visible; the normal retry delay below protects
+            # recent submissions while allowing expired job IDs to be retried.
+            attempt.update(status="unknown", status_checked_utc=iso_z(now))
+        if attempt.get("status") in TERMINAL_FAILURES and not attempt.get("failure_kind"):
+            pending.setdefault(job_id, []).append(attempt)
+    if receipt_loader and pending:
+        # Direct terminal receipts only: SDK get_receipt() waits on active jobs
+        # and raises before returning a rejected receipt.
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = {
+                executor.submit(receipt_loader, job_id): job_id
+                for job_id in list(pending)[:max_failure_details]
+            }
+            for future in as_completed(futures):
+                job_id = futures[future]
+                try:
+                    receipt = future.result()
+                    for attempt in pending[job_id]:
+                        _failure_detail(attempt, receipt)
+                except Exception as error:
+                    errors.append({"job_id": job_id, "message": _safe_error(error)})
+    queue_failures = [
+        a for a in state.get("attempts", [])
+        if a.get("failure_kind") == "queue_limit"
+        or (a.get("status") == "rejected" and not a.get("failure_kind"))
     ]
+    if queue_failures:
+        # A known rejection with an unavailable receipt is also a reason to
+        # stop submitting, not proof that more account capacity is available.
+        _queue_backoff(state, max(
+            _parse_time(a.get("finished_utc")) or _parse_time(a.get("submitted_utc")) or now
+            for a in queue_failures
+        ))
+    return errors
 
 
 def _active_remote_cycles(
@@ -112,7 +247,14 @@ def _successful_recovery_cycles(run_root: Path) -> set[tuple[str, str]]:
         (str(item.get("model", "")), str(item.get("cycle", "")))
         for item in inventory.get("records", [])
         if item.get("model") and item.get("cycle")
+        and not item.get("result_expired")
     }
+
+
+def _expired_recovery_jobs(run_root: Path) -> set[str]:
+    inventory = _load_json(run_root / "ecds-recovery.json", {})
+    return {str(item["job_id"]) for item in inventory.get("records", [])
+            if item.get("job_id") and item.get("result_expired")}
 
 
 def _raw_cache_exists(run_root: Path, key: tuple[str, str]) -> bool:
@@ -168,6 +310,9 @@ def pump(
     initial_cursor: int = 0,
     now: datetime | None = None,
     dry_run: bool = False,
+    receipt_loader: ReceiptLoader | None = None,
+    max_failure_details: int = 40,
+    sequential: bool = False,
 ) -> dict[str, Any]:
     if capacity < 1:
         raise ValueError("capacity must be positive")
@@ -175,6 +320,8 @@ def pump(
         raise ValueError("retry-after-hours must be positive")
     if max_attempts_per_cycle < 1:
         raise ValueError("max-attempts-per-cycle must be positive")
+    if max_failure_details < 0:
+        raise ValueError("max-failure-details cannot be negative")
     now = (now or datetime.now(UTC)).astimezone(UTC)
     run_root = run_root.resolve()
     state_path = (state_path or run_root / "ecds-submit-state.json").resolve()
@@ -196,29 +343,26 @@ def pump(
         raise ValueError(f"unsupported TIGGE submission state: {state_path}")
 
     jobs = _job_payload(client)
-    status_by_id = {
-        str(job.get("jobID", "")): str(job.get("status", "")).lower()
-        for job in jobs
-        if job.get("jobID")
-    }
     active_jobs = [
         job for job in jobs
         if str(job.get("status", "")).lower() in ACTIVE_STATUSES
     ]
+    reconciliation_errors = _reconcile_attempts(
+        client, state, active_jobs, now, receipt_loader, max_failure_details,
+    )
     active_cycles = _active_remote_cycles(active_jobs, state)
-    for attempt in state.get("attempts", []):
-        status = status_by_id.get(str(attempt.get("job_id", "")))
-        if status:
-            attempt["status"] = status
-            attempt["status_checked_utc"] = iso_z(now)
 
     public = _public_cycles(public_root)
     recovered = _successful_recovery_cycles(run_root)
+    expired_jobs = _expired_recovery_jobs(run_root)
     latest = _latest_attempts(state)
     attempt_counts: dict[tuple[str, str], int] = {}
     for attempt in state.get("attempts", []):
         key = (str(attempt.get("model", "")), str(attempt.get("cycle", "")))
-        if all(key):
+        # Capacity rejections never reached processing and must not exhaust a
+        # model cycle's retry allowance.
+        if (all(key) and attempt.get("failure_kind") != "queue_limit"
+                and str(attempt.get("job_id", "")) not in expired_jobs):
             attempt_counts[key] = attempt_counts.get(key, 0) + 1
 
     retry_after = timedelta(hours=retry_after_hours)
@@ -230,13 +374,18 @@ def pump(
         "remote_success": 0,
         "active": 0,
         "recent_submission": 0,
+        "failure_cooldown": 0,
+        "unconfirmed": 0,
         "attempt_limit": 0,
     }
     cursor = int(state.get("cursor", initial_cursor if not state_exists else 0)) % len(cycles)
     ordered = list(enumerate(cycles[cursor:], cursor)) + list(enumerate(cycles[:cursor]))
     # Explicit case studies come before the rolling backlog, independently of
     # its saved cursor. Stable sorting leaves ordinary backlog order untouched.
-    ordered.sort(key=lambda pair: pair[1].get("priority_rank", float("inf")))
+    ordered.sort(key=lambda pair: (
+        str(latest.get((str(pair[1]["model"]), str(pair[1]["cycle"])), {}).get("job_id", "")) not in expired_jobs,
+        pair[1].get("priority_rank", float("inf")),
+    ))
     for plan_index, item in ordered:
         key = (str(item["model"]), str(item["cycle"]))
         if key in public:
@@ -258,7 +407,20 @@ def pump(
         if previous:
             status = str(previous.get("status", "")).lower()
             submitted = _parse_time(previous.get("submitted_utc"))
-            if status not in TERMINAL_FAILURES and submitted and now - submitted < retry_after:
+            expired = str(previous.get("job_id", "")) in expired_jobs
+            if status == "successful" and not expired:
+                skipped["remote_success"] += 1
+                continue
+            if status in {"unknown", "unconfirmed"} and (not submitted or now - submitted < retry_after):
+                skipped["unconfirmed"] += 1
+                continue
+            if status in TERMINAL_FAILURES:
+                finished = _parse_time(previous.get("finished_utc")) or submitted or now
+                delay = timedelta(minutes=30) if previous.get("failure_kind") == "queue_limit" else retry_after
+                if now < finished + delay:
+                    skipped["failure_cooldown"] += 1
+                    continue
+            if status not in TERMINAL_FAILURES and not expired and submitted and now - submitted < retry_after:
                 skipped["recent_submission"] += 1
                 continue
         if attempt_counts.get(key, 0) >= max_attempts_per_cycle:
@@ -273,12 +435,21 @@ def pump(
         if str(job.get("status", "")).lower() == "accepted"
     ]
     available_slots = max(0, capacity - len(queued_jobs))
+    if sequential:
+        # ECDS now asks clients to wait for a request to finish before
+        # submitting the next one. Count running jobs as well as queued jobs,
+        # including requests from other datasets on this account.
+        available_slots = min(available_slots, max(0, 1 - len(active_jobs)))
+    backoff_until = _parse_time(state.get("queue_backoff", {}).get("until_utc"))
+    backoff_active = bool(backoff_until and now < backoff_until)
+    if backoff_active:
+        available_slots = 0
     if max_submissions is not None:
         available_slots = min(available_slots, max(0, max_submissions))
     selected = candidates[:available_slots]
     submitted: list[dict[str, Any]] = []
     submission_errors: list[dict[str, str]] = []
-    queue_full = False
+    queue_full = len(queued_jobs) >= capacity or backoff_active
     next_cursor = cursor
     if not dry_run:
         for item in selected:
@@ -288,9 +459,10 @@ def pump(
             try:
                 remote = client.submit(TiggeAdapter.DATASET, request)
             except Exception as error:
-                submission_errors.append({"model": model, "cycle": cycle, "message": str(error)})
+                submission_errors.append({"model": model, "cycle": cycle, "message": _safe_error(error)})
                 if adapter._is_queue_limit_error(error):
                     queue_full = True
+                    _queue_backoff(state, now)
                     break
                 if "priority_rank" not in item:
                     next_cursor = (int(item["_plan_index"]) + 1) % len(cycles)
@@ -300,16 +472,51 @@ def pump(
                 "cycle": cycle,
                 "job_id": str(remote.request_id),
                 "submitted_utc": iso_z(now),
-                "status": "accepted",
+                "status": "unconfirmed",
                 "horizon_hours": int(item["horizon_hours"]),
                 "first_step_hours": int(item.get("first_step_hours", 0)),
                 "priority_cases": item.get("priority_cases", []),
             }
             state.setdefault("attempts", []).append(record)
             submitted.append(record)
+            # A crash or failed status read must not lose the ID of a request
+            # already handed to ECDS. Record it before another network call.
+            atomic_write_json(state_path, state)
+            try:
+                _update_status(record, remote.json, now)
+                if record["status"] in TERMINAL_FAILURES:
+                    if receipt_loader:
+                        _failure_detail(record, receipt_loader(record["job_id"]))
+                    submission_errors.append({
+                        "model": model, "cycle": cycle,
+                        "message": record.get("failure_message") or f"ECDS request {record['status']}",
+                    })
+                    # Stop the batch even if the rejection reason could not be
+                    # obtained. Never turn an asynchronous rejection into a
+                    # stream of nominally successful submissions.
+                    if record.get("failure_kind") == "queue_limit" or record["status"] == "rejected":
+                        queue_full = True
+                        _queue_backoff(state, now)
+                    break
+                if record["status"] not in ACTIVE_STATUSES | {"successful"}:
+                    raise RuntimeError(f"ECDS submission status is {record['status']!r}")
+            except Exception as error:
+                submission_errors.append({"model": model, "cycle": cycle, "message": _safe_error(error)})
+                if record["status"] == "rejected":
+                    queue_full = True
+                    _queue_backoff(state, now)
+                break
+            finally:
+                atomic_write_json(state_path, state)
             if "priority_rank" not in item:
                 next_cursor = (int(item["_plan_index"]) + 1) % len(cycles)
 
+    backoff_until = _parse_time(state.get("queue_backoff", {}).get("until_utc"))
+    pending_outcomes = Counter(
+        a.get("status", "unknown") for key, a in _latest_attempts(state).items()
+        if key not in public and key not in recovered
+        and a.get("status") in TERMINAL_FAILURES | {"unknown", "unconfirmed"}
+    )
     summary = {
         "schema": SCHEMA,
         "generated_utc": iso_z(now),
@@ -321,16 +528,31 @@ def pump(
         "active_selected_cycles": len(active_cycles),
         "account_queued_jobs": len(queued_jobs),
         "queue_capacity": capacity,
+        "sequential": sequential,
         "available_slots": available_slots,
         "eligible_cycles": len(candidates),
+        "expired_results": len(expired_jobs),
         "eligible_priority_cycles": sum("priority_rank" in item for item in candidates),
         "next_priority_cycles": [
-            {key: item[key] for key in ("model", "cycle", "priority_cases", "priority_rank")}
+            {**{key: item[key] for key in ("model", "cycle", "priority_rank")},
+             "priority_cases": item.get("priority_cases", [])}
             for item in candidates if "priority_rank" in item
         ][:20],
         "selected_for_submission": len(selected),
-        "submitted": len(submitted),
+        "submitted": sum(a["status"] in ACTIVE_STATUSES | {"successful"} for a in submitted),
+        "submission_attempts": len(submitted),
+        "rejected_submissions": sum(a["status"] == "rejected" for a in submitted),
         "queue_full": queue_full,
+        "queue_backoff_until_utc": iso_z(backoff_until) if backoff_until else None,
+        "queue_backoff_active": bool(backoff_until and now < backoff_until),
+        "attempt_status_counts": dict(Counter(a.get("status", "unknown") for a in state.get("attempts", []))),
+        "queue_rejected_attempts": sum(a.get("failure_kind") == "queue_limit" for a in state.get("attempts", [])),
+        "unpublished_cycle_outcomes": dict(pending_outcomes),
+        "failure_details_pending": sum(
+            a.get("status") in TERMINAL_FAILURES and not a.get("failure_kind")
+            for a in state.get("attempts", [])
+        ),
+        "reconciliation_errors": reconciliation_errors,
         "skipped": skipped,
         "cursor_start": cursor,
         "cursor_next": next_cursor,
@@ -361,11 +583,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--public-root", type=Path, required=True)
     parser.add_argument("--state", type=Path)
     parser.add_argument("--credentials", type=Path, default=Path.home() / ".cdsapirc")
-    parser.add_argument("--capacity", type=int, default=20)
+    parser.add_argument("--capacity", type=int, default=1)
     parser.add_argument("--max-submissions", type=int)
     parser.add_argument("--retry-after-hours", type=float, default=36.0)
     parser.add_argument("--max-attempts-per-cycle", type=int, default=6)
     parser.add_argument("--initial-cursor", type=int, default=0)
+    parser.add_argument("--max-failure-details", type=int, default=40)
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args()
 
@@ -376,9 +599,10 @@ def main() -> None:
         from ecmwf.datastores import Client
     except ImportError as error:
         raise RuntimeError("ecmwf-datastores-client is required for asynchronous TIGGE submission") from error
+    key = credentials(args.credentials)
     client = Client(
         url=TiggeAdapter.ECDS_URL,
-        key=credentials(args.credentials),
+        key=key,
         progress=False,
         cleanup=False,
         log_callback=lambda *_args, **_kwargs: None,
@@ -386,19 +610,31 @@ def main() -> None:
         retry_after=5,
         maximum_tries=3,
     )
-    result = pump(
-        args.plan,
-        args.run_root,
-        args.public_root,
-        client,
-        state_path=args.state,
-        capacity=args.capacity,
-        max_submissions=args.max_submissions,
-        retry_after_hours=args.retry_after_hours,
-        max_attempts_per_cycle=args.max_attempts_per_cycle,
-        initial_cursor=args.initial_cursor,
-        dry_run=args.dry_run,
-    )
+    # The scheduled pump and manual repairs must not spend the same queue
+    # slots or overwrite each other's request IDs. Use the NFS-safe lock.
+    try:
+        lock = ManifestLock(args.run_root, blocking=False)
+        lock.acquire()
+    except BlockingIOError:
+        print("Another TIGGE submission pump is active; no requests submitted.")
+        return
+    with lock:
+        result = pump(
+            args.plan,
+            args.run_root,
+            args.public_root,
+            client,
+            state_path=args.state,
+            capacity=args.capacity,
+            max_submissions=args.max_submissions,
+            retry_after_hours=args.retry_after_hours,
+            max_attempts_per_cycle=args.max_attempts_per_cycle,
+            initial_cursor=args.initial_cursor,
+            dry_run=args.dry_run,
+            max_failure_details=args.max_failure_details,
+            sequential=True,
+            receipt_loader=lambda job_id: get_json(f"{JOBS_URL}/{job_id}/receipt", key, timeout=30),
+        )
     print(json.dumps(result, indent=2, sort_keys=True))
 
 

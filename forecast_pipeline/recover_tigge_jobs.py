@@ -24,6 +24,7 @@ from urllib.parse import urljoin
 import requests
 
 from .sources import TIGGE_CENTRES
+from .tigge_inputs import retain_grib
 
 
 ECDS_URL = "https://ecds.ecmwf.int/api"
@@ -136,12 +137,39 @@ def mars_values(value: Any) -> set[str]:
     return {str(item) for item in parts if str(item)}
 
 
-def is_full_cycle_request(request: dict[str, Any], model: str) -> bool:
+def planned_cycle_steps(path: Path) -> dict[tuple[str, str], tuple[int, ...]]:
+    """Use the same availability-tested lead axis as the submission plan."""
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    output: dict[tuple[str, str], tuple[int, ...]] = {}
+    for item in plan["cycles"]:
+        model, cycle = str(item["model"]), str(item["cycle"])
+        first, last = int(item.get("first_step_hours", 0)), int(item["horizon_hours"])
+        steps = tuple(range(first, last + 1, 6))
+        if (
+            model not in TIGGE_CENTRES
+            or first < 0 or first % 6 or last % 6 or last - first < 24
+            or last > TIGGE_CENTRES[model].maximum_horizon_hours
+            or len(steps) != int(item.get("valid_time_count", len(steps)))
+        ):
+            raise ValueError(f"Invalid planned TIGGE lead axis: {model} {cycle}")
+        key = model, cycle
+        if key in output and output[key] != steps:
+            raise ValueError(f"Conflicting planned TIGGE lead axes: {model} {cycle}")
+        output[key] = steps
+    return output
+
+
+def is_full_cycle_request(
+    request: dict[str, Any], model: str, *, expected_steps: Iterable[int] | None = None
+) -> bool:
     """Exclude field probes and other partial jobs from whole-cycle recovery."""
 
     required_parameters = {"131", "132", "151", "165", "166"}
     required_levels = {"500", "700", "850"}
     centre = TIGGE_CENTRES[model]
+    expected = set(expected_steps) if expected_steps is not None else set(
+        range(0, centre.maximum_horizon_hours + 1, 6)
+    )
     try:
         steps = {int(value) for value in mars_values(request.get("step", ""))}
     except ValueError:
@@ -151,7 +179,8 @@ def is_full_cycle_request(request: dict[str, Any], model: str) -> bool:
         and {"pl", "sfc"}.issubset(mars_values(request.get("levtype", "")))
         and required_levels.issubset(mars_values(request.get("levelist", "")))
         and set(centre.forecast_types).issubset(mars_values(request.get("type", "")))
-        and steps == set(range(0, centre.maximum_horizon_hours + 1, 6))
+        and bool(expected)
+        and steps == expected
     )
 
 
@@ -161,6 +190,7 @@ def inspect_job(
     *,
     wanted_models: set[str],
     public_root: Path,
+    cycle_steps: dict[tuple[str, str], tuple[int, ...]] | None = None,
 ) -> dict[str, Any] | None:
     job_id = str(job["jobID"])
     base = f"{JOBS_URL}/{job_id}"
@@ -171,24 +201,41 @@ def inspect_job(
     model = ORIGIN_MODELS.get(str(request.get("origin", "")))
     if model is None or model not in wanted_models:
         return None
-    if not is_full_cycle_request(request, model):
-        return None
     cycle = cycle_from_request(request)
     if cycle is None:
         return None
+    expected = (cycle_steps or {}).get((model, cycle))
+    if not is_full_cycle_request(request, model, expected_steps=expected):
+        return None
+    steps = sorted(int(value) for value in mars_values(request["step"]))
+    # ECDS cache hits are successful immediately and have no started/finished
+    # timestamp. Preserve that distinction, and order them by availability.
+    finished = receipt.get("finished-at")
+    available = finished or receipt.get("updated-at") or receipt["created-at"]
     public_asset = public_root / "tigge" / model / f"{cycle}.json.gz"
     record: dict[str, Any] = {
         "job_id": job_id,
         "model": model,
         "cycle": cycle,
         "created_utc": iso_z(parse_utc(str(receipt["created-at"]))),
-        "finished_utc": iso_z(parse_utc(str(receipt["finished-at"]))),
+        "finished_utc": iso_z(parse_utc(str(finished))) if finished else None,
+        "result_available_utc": iso_z(parse_utc(str(available))),
         "published": public_asset.is_file(),
         "request": request,
+        "first_step_hours": steps[0],
+        "horizon_hours": steps[-1],
     }
     if record["published"]:
         return record
-    result = get_json(f"{base}/results", key)
+    try:
+        result = get_json(f"{base}/results", key)
+    except requests.HTTPError as error:
+        if error.response is None or error.response.status_code not in {404, 410}:
+            raise
+        # A successful receipt can outlive its downloadable result. Preserve
+        # the provenance, but let the submitter request this cycle again.
+        record.update(result_expired=True, result_checked_utc=iso_z(datetime.now(UTC)))
+        return record
     asset = result.get("asset", {}).get("value", {})
     if not asset.get("href"):
         raise RuntimeError(f"ECDS job {job_id} has no downloadable asset")
@@ -210,6 +257,7 @@ def inspect_jobs(
     wanted_models: set[str],
     public_root: Path,
     workers: int,
+    cycle_steps: dict[tuple[str, str], tuple[int, ...]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     records: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
@@ -221,6 +269,7 @@ def inspect_jobs(
                 key,
                 wanted_models=wanted_models,
                 public_root=public_root,
+                cycle_steps=cycle_steps,
             ): str(job.get("jobID", ""))
             for job in jobs
         }
@@ -233,7 +282,7 @@ def inspect_jobs(
             else:
                 if record is not None:
                     records.append(record)
-    records.sort(key=lambda item: (item["model"], item["cycle"], item["finished_utc"]))
+    records.sort(key=lambda item: (item["model"], item["cycle"], item["result_available_utc"]))
     errors.sort(key=lambda item: item["job_id"])
     return records, errors
 
@@ -362,6 +411,9 @@ def download_result(
 ) -> Path:
     target = cache_root / record["model"] / record["cycle"] / "all.grib"
     if cached_result_valid(target, record):
+        record["retained_path"] = str(retain_grib(
+            target, record["model"], record["cycle"], request=record.get("request"), receipt=record,
+        ))
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{os.getpid()}.recover.part")
@@ -390,6 +442,9 @@ def download_result(
                     f"{expected_checksum}; whole-file MD5 {actual_checksum}): {target}"
                 )
             os.replace(temporary, target)
+            record["retained_path"] = str(retain_grib(
+                target, record["model"], record["cycle"], request=record.get("request"), receipt=record,
+            ))
             return target
         except Exception as error:
             last_error = error
@@ -425,13 +480,23 @@ def unresolved_errors(
 
 
 def write_jobs(path: Path, records: Iterable[dict[str, Any]]) -> int:
-    rows = sorted({(record["model"], record["cycle"]) for record in records})
+    rows = {(record["model"], record["cycle"]): record for record in records}
     temporary = path.with_name(f".{path.name}.{os.getpid()}.part")
     path.parent.mkdir(parents=True, exist_ok=True)
     with temporary.open("w", encoding="utf-8") as stream:
-        for index, (model, cycle) in enumerate(rows, start=1):
-            horizon = TIGGE_CENTRES[model].maximum_horizon_hours
-            stream.write(f"{index}\t{model}\t{cycle}\t{horizon}\t0\n")
+        for index, (model, cycle) in enumerate(sorted(rows), start=1):
+            record = rows[model, cycle]
+            # Receipt steps also preserve the axis for pre-fix inventories.
+            request = record.get("request", {})
+            if "step" in request:
+                steps = sorted(int(value) for value in mars_values(request["step"]))
+                if not steps or steps != list(range(steps[0], steps[-1] + 1, 6)):
+                    raise ValueError(f"Non-contiguous recovered TIGGE lead axis: {model} {cycle}")
+                first, horizon = steps[0], steps[-1]
+            else:
+                first = int(record.get("first_step_hours", 0))
+                horizon = int(record.get("horizon_hours", TIGGE_CENTRES[model].maximum_horizon_hours))
+            stream.write(f"{index}\t{model}\t{cycle}\t{horizon}\t{first}\n")
     os.replace(temporary, path)
     return len(rows)
 
@@ -465,6 +530,7 @@ def parse_args() -> argparse.Namespace:
         help="inspect only newly successful job IDs and merge them into the inventory",
     )
     parser.add_argument("--run-root", type=Path, required=True)
+    parser.add_argument("--plan", type=Path, help="availability-tested cycle plan (default: RUN_ROOT/plan.json)")
     parser.add_argument("--public-root", type=Path, required=True)
     parser.add_argument(
         "--models",
@@ -487,6 +553,8 @@ def main() -> None:
     unknown = wanted_models - set(TIGGE_CENTRES)
     if unknown:
         raise ValueError("Unknown TIGGE models: " + ", ".join(sorted(unknown)))
+    plan_path = args.plan or args.run_root / "plan.json"
+    cycle_steps = planned_cycle_steps(plan_path) if args.plan or plan_path.is_file() else {}
     if args.from_inventory:
         previous = json.loads(args.from_inventory.read_text(encoding="utf-8"))
         created_after = parse_utc(str(previous["created_after_utc"]))
@@ -534,6 +602,7 @@ def main() -> None:
             wanted_models=wanted_models,
             public_root=args.public_root,
             workers=args.workers,
+            cycle_steps=cycle_steps,
         )
         records = previous_records + new_records
         errors = previous_errors + new_errors
@@ -566,7 +635,7 @@ def main() -> None:
     recoverable = [
         record
         for record in records
-        if not record["published"] and not record["staged"]
+        if not record["published"] and not record["staged"] and not record.get("result_expired")
     ]
     downloaded: list[dict[str, Any]] = []
     if args.download:
@@ -602,11 +671,13 @@ def main() -> None:
         "generated_utc": iso_z(datetime.now(UTC)),
         "created_after_utc": iso_z(created_after),
         "models": sorted(wanted_models),
+        "cycle_plan": str(plan_path.resolve()) if cycle_steps else None,
         "successful_jobs_scanned": len(summaries),
         "matching_model_cycles": len(records),
         "already_published": sum(bool(record["published"]) for record in records),
         "already_staged": sum(bool(record["staged"]) for record in records),
         "recoverable": len(recoverable),
+        "expired_results": sum(bool(record.get("result_expired")) and not record["published"] for record in records),
         "downloaded": len(ready),
         "records": records,
         "errors": unresolved_errors(records, errors, ready),

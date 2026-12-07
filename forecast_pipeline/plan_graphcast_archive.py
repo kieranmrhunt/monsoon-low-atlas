@@ -32,6 +32,8 @@ def parse_args() -> argparse.Namespace:
         help="NOAA/CIRA GraphCast initialization stream to plan",
     )
     parser.add_argument("--spacing-hours", type=int, default=48)
+    parser.add_argument("--start", help="first initialization date for an all-available seasonal backfill (YYYY-MM-DD)")
+    parser.add_argument("--end", help="last initialization date for an all-available seasonal backfill (YYYY-MM-DD)")
     inventory = parser.add_mutually_exclusive_group()
     inventory.add_argument("--inventory", type=Path, help="pinned NOAA S3 inventory JSON")
     inventory.add_argument(
@@ -112,6 +114,8 @@ def inventory_rows(args: argparse.Namespace, model: str) -> list[dict[str, objec
 
 def main() -> None:
     args = parse_args()
+    if bool(args.start) != bool(args.end):
+        raise ValueError("--start and --end must be supplied together")
     if args.spacing_hours < 12 or args.spacing_hours % 12:
         raise ValueError("spacing-hours must be a positive multiple of twelve")
     with gzip.open(args.atlas_core, "rt", encoding="utf-8") as stream:
@@ -137,6 +141,18 @@ def main() -> None:
 
     model = args.model
     inventory = inventory_rows(args, model)
+    if args.start:
+        if inventory is None:
+            raise ValueError("seasonal backfills require --inventory or --fetch-inventory")
+        start = datetime.fromisoformat(args.start).replace(tzinfo=UTC)
+        end = datetime.fromisoformat(args.end).replace(tzinfo=UTC) + timedelta(days=1)
+        if end <= start:
+            raise ValueError("--end precedes --start")
+        cycles = set()
+        for item in inventory:
+            cycle = datetime.strptime(str(item["cycle"]), "%Y%m%d%H").replace(tzinfo=UTC)
+            if start <= cycle < end and NoaaGraphCastAdapter._supported_cycle(cycle):
+                cycles.add(cycle)
     available_cycles = None if inventory is None else {
         str(item["cycle"]) for item in inventory
     }
@@ -186,15 +202,20 @@ def main() -> None:
         "catalogue_version": str(core["meta"].get("catalogue_version", "v5.6")),
         "catalogue_coverage_end": iso_z(coverage_end),
         "selection_policy": (
+            f"all inventoried 00/12 UTC initializations from {args.start} through {args.end}; "
+            "independent of the frozen ERA5 event catalogue"
+            if args.start else
             f"00/12 UTC initialization 24 h before each ERA5 event, then every "
             f"{args.spacing_hours} h through its published lifetime; duplicate cycles collapsed"
         ),
+        "start_utc": iso_z(start) if args.start else None,
+        "end_utc": iso_z(end - timedelta(seconds=1)) if args.start else None,
         "cycle_payload_policy": (
             "all 41 six-hourly valid times from +0 to +240 h, "
             f"{'IFS' if model == 'graphcast-ifs-noaa' else 'GFS'}-initialized GraphCast "
             "Operational output, and every track published by the frozen atlas detector/linker"
         ),
-        "eligible_catalogue_tracks": eligible_tracks,
+        "eligible_catalogue_tracks": None if args.start else eligible_tracks,
         "desired_cycles": len(desired),
         "already_available_cycles": len(desired) - len(pending),
         "cycles": desired,

@@ -22,6 +22,7 @@ from .forecast_core import (
 )
 from .update import read_manifest, replace_archive_entry
 from .sources import MODEL_DEFINITIONS
+from .tigge_inputs import preserve_staging
 
 
 def parse_args() -> argparse.Namespace:
@@ -50,7 +51,7 @@ def archive_entry_improves(
     candidate: dict,
     target_exists: bool,
 ) -> bool:
-    """Prefer longer coverage or a same-length weather-enriched payload."""
+    """Prefer longer coverage, more members or a same-length weather-enriched payload."""
 
     if existing is None or not target_exists:
         return True
@@ -60,9 +61,14 @@ def archive_entry_improves(
         return True
     existing_weather = set(existing.get("weather_fields", []))
     candidate_weather = set(candidate.get("weather_fields", []))
+    if (candidate_horizon == existing_horizon
+            and int(candidate.get("members_available") or 0) > int(existing.get("members_available") or 0)
+            and existing_weather <= candidate_weather):
+        return True
     return (
         candidate_horizon >= existing_horizon
         and candidate_weather > existing_weather
+        and int(candidate.get("members_available") or 0) >= int(existing.get("members_available") or 0)
     )
 
 
@@ -213,6 +219,9 @@ def main() -> None:
         resolved = args.run_root.resolve()
         if ".forecast-runs" not in resolved.parts:
             raise ValueError(f"Refusing to remove unexpected staging path {resolved}")
+        # Even old, already-submitted finalizers execute this live module.
+        # Never remove staging unless its raw TIGGE inputs are retained safely.
+        preserve_staging(resolved)
         shutil.rmtree(resolved)
     if not complete and not args.allow_incomplete:
         raise SystemExit("Archive backfill is incomplete; staging was retained for retry")
