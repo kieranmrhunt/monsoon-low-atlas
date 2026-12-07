@@ -64,10 +64,32 @@ FIELD_TABLE_OVERRIDES = {
     # 6hrPlev, while the other detector fields use 6hrPlevPt.
     ("EC-Earth3P", "psl"): "6hrPlev",
     ("EC-Earth3P-HR", "psl"): "6hrPlev",
+    ("CMCC-CM2-SR5", "psl"): "6hrPlev",
+    ("CMCC-ESM2", "psl"): "6hrPlev",
+    ("IPSL-CM6A-LR", "psl"): "6hrPlev",
 }
+HYBRID_PRESSURE_FIELDS = {
+    # CMCC historical wind and temperature are also available on fixed
+    # pressure levels, but humidity is published only on hybrid levels.
+    ("CMIP", "CMCC-CM2-SR5", "historical", "r1i1p1f1"): {"ta", "hus"},
+    # The complete CMCC-ESM2 historical span is available on model levels;
+    # its fixed-pressure wind archive stops in 1878.
+    ("CMIP", "CMCC-ESM2", "historical", "r1i1p1f1"): {"ua", "va", "ta", "hus"},
+    ("ScenarioMIP", "CMCC-CM2-SR5", "ssp245", "r1i1p1f1"): {"ua", "va", "ta", "hus"},
+    ("ScenarioMIP", "CMCC-ESM2", "ssp245", "r1i1p1f1"): {"ua", "va", "ta", "hus"},
+    ("ScenarioMIP", "IPSL-CM6A-LR", "ssp245", "r1i1p1f1"): {"ua", "va", "ta", "hus"},
+}
+PRESSURE_VARIABLES = {"ua", "va", "ta", "hus"}
+
+
+def uses_hybrid_pressure(spec: RunSpec, variable: str) -> bool:
+    identity = (spec.activity, spec.source_id, spec.experiment_id, spec.member_id)
+    return variable in PRESSURE_VARIABLES and variable in HYBRID_PRESSURE_FIELDS.get(identity, set())
 
 
 def field_table(spec: RunSpec, variable: str) -> str:
+    if uses_hybrid_pressure(spec, variable):
+        return "6hrLev"
     return FIELD_TABLE_OVERRIDES.get((spec.source_id, variable), FIELD_TABLES[variable])
 
 
@@ -116,6 +138,144 @@ def _select_levels(value: xr.DataArray) -> xr.DataArray:
     selected = value.isel(level=indexes).assign_coords(level=PRESSURE_LEVELS)
     selected.level.attrs = {"long_name": "pressure", "units": "hPa", "positive": "down"}
     return selected
+
+
+def _pressure_units_to_pa(values: np.ndarray, units: str, label: str) -> np.ndarray:
+    normalised = units.lower().replace(" ", "")
+    if normalised in {"pa", "pascal", "pascals"}:
+        return values.astype(np.float64, copy=False)
+    if normalised in {"hpa", "hectopascal", "hectopascals", "mbar", "millibar"}:
+        return values.astype(np.float64, copy=False) * 100.0
+    raise ValueError(f"{label} has unsupported pressure units {units!r}")
+
+
+def _hybrid_to_pressure_levels(
+    dataset: xr.Dataset,
+    variable: str,
+    selected: np.ndarray,
+) -> xr.DataArray:
+    """Interpolate one hybrid-level field to the detector pressure surfaces.
+
+    CMCC publishes centre coefficients using ``p = a*p0 + b*ps``. IPSL
+    publishes interface coefficients using ``p = ap + b*ps``; their layer
+    centre pressure is the arithmetic mean of the bounding interfaces. The
+    field itself is interpolated linearly in log pressure, leaving targets
+    below the local surface or above the model top missing.
+    """
+
+    if "ps" not in dataset:
+        raise ValueError(f"{variable} hybrid-level source lacks in-file surface pressure")
+    source = dataset[variable].isel(time=selected)
+    source = _regional(source)
+    surface_pressure = _regional(dataset["ps"].isel(time=selected))
+    ps = _pressure_units_to_pa(
+        np.asarray(surface_pressure.transpose("time", "latitude", "longitude").values),
+        str(surface_pressure.attrs.get("units", "")),
+        "hybrid surface pressure",
+    )
+
+    horizontal = {"time", "latitude", "longitude", "lat", "lon"}
+    vertical_dims = [dimension for dimension in source.dims if dimension not in horizontal]
+    if len(vertical_dims) != 1:
+        raise ValueError(f"{variable} has ambiguous hybrid dimensions {source.dims}")
+    vertical = vertical_dims[0]
+    values = np.asarray(
+        source.transpose("time", vertical, "latitude", "longitude").values,
+        dtype=np.float64,
+    )
+    levels = values.shape[1]
+
+    if "ap" in dataset and "b" in dataset:
+        additive = _pressure_units_to_pa(
+            np.asarray(dataset["ap"].values),
+            str(dataset["ap"].attrs.get("units", "Pa")),
+            "hybrid ap coefficient",
+        )
+        multiplier = np.asarray(dataset["b"].values, dtype=np.float64)
+    elif all(name in dataset for name in ("a", "b", "p0")):
+        reference = _pressure_units_to_pa(
+            np.asarray(dataset["p0"].values),
+            str(dataset["p0"].attrs.get("units", "")),
+            "hybrid reference pressure",
+        )
+        additive = np.asarray(dataset["a"].values, dtype=np.float64) * float(reference)
+        multiplier = np.asarray(dataset["b"].values, dtype=np.float64)
+    else:
+        raise ValueError(
+            f"{variable} hybrid-level source lacks supported a/b/p0 or ap/b coefficients"
+        )
+    additive = np.ravel(additive)
+    multiplier = np.ravel(multiplier)
+    if additive.size != multiplier.size or additive.size not in {levels, levels + 1}:
+        raise ValueError(
+            f"{variable} has {levels} layers but {additive.size} hybrid coefficients"
+        )
+    pressure = additive[None, :, None, None] + multiplier[None, :, None, None] * ps[:, None]
+    if additive.size == levels + 1:
+        pressure = 0.5 * (pressure[:, :-1] + pressure[:, 1:])
+
+    # Both supported archives order layers from the surface upward. Detect the
+    # order rather than relying on that convention so the interpolation stays
+    # valid if a corrected archive reverses its vertical axis.
+    first = float(np.nanmedian(pressure[:, 0]))
+    last = float(np.nanmedian(pressure[:, -1]))
+    if first > last:
+        pressure = pressure[:, ::-1]
+        values = values[:, ::-1]
+    elif first == last:
+        raise ValueError(f"{variable} hybrid pressure coordinate is degenerate")
+
+    pressure = np.moveaxis(pressure, 1, -1)
+    values = np.moveaxis(values, 1, -1)
+    output = np.full(
+        (values.shape[0], len(PRESSURE_LEVELS), values.shape[1], values.shape[2]),
+        np.nan,
+        dtype=np.float32,
+    )
+    for target_index, target_hpa in enumerate(PRESSURE_LEVELS):
+        target = float(target_hpa) * 100.0
+        brackets = (pressure[..., :-1] <= target) & (target <= pressure[..., 1:])
+        has_bracket = brackets.any(axis=-1)
+        lower_index = np.argmax(brackets, axis=-1)[..., None]
+        upper_index = np.minimum(lower_index + 1, pressure.shape[-1] - 1)
+        lower_pressure = np.take_along_axis(pressure, lower_index, axis=-1)[..., 0]
+        upper_pressure = np.take_along_axis(pressure, upper_index, axis=-1)[..., 0]
+        lower_value = np.take_along_axis(values, lower_index, axis=-1)[..., 0]
+        upper_value = np.take_along_axis(values, upper_index, axis=-1)[..., 0]
+        valid = (
+            has_bracket
+            & np.isfinite(lower_pressure)
+            & np.isfinite(upper_pressure)
+            & np.isfinite(lower_value)
+            & np.isfinite(upper_value)
+            & (lower_pressure > 0.0)
+            & (upper_pressure > lower_pressure)
+        )
+        weight = np.zeros_like(lower_pressure, dtype=np.float64)
+        weight[valid] = (
+            (np.log(target) - np.log(lower_pressure[valid]))
+            / (np.log(upper_pressure[valid]) - np.log(lower_pressure[valid]))
+        )
+        interpolated = lower_value + weight * (upper_value - lower_value)
+        output[:, target_index] = np.where(valid, interpolated, np.nan).astype(np.float32)
+
+    result = xr.DataArray(
+        output,
+        dims=("time", "level", "latitude", "longitude"),
+        coords={
+            "time": source.time,
+            "level": PRESSURE_LEVELS,
+            "latitude": source.latitude,
+            "longitude": source.longitude,
+        },
+        name=variable,
+        attrs=dict(source.attrs),
+    )
+    result.level.attrs = {"long_name": "pressure", "units": "hPa", "positive": "down"}
+    result.attrs["vertical_interpolation"] = (
+        "linear in log pressure from native hybrid levels; below-surface targets missing"
+    )
+    return result
 
 
 def _open_variable(
@@ -170,12 +330,14 @@ def _open_variable(
             )
             if not len(selected):
                 continue
-            value = dataset[variable].isel(time=selected).assign_coords(
-                time=analysis_times[selected]
-            )
-            value = _regional(value)
-            if pressure_levels:
-                value = _select_levels(value)
+            if pressure_levels and uses_hybrid_pressure(spec, variable):
+                value = _hybrid_to_pressure_levels(dataset, variable, selected)
+            else:
+                value = dataset[variable].isel(time=selected)
+                value = _regional(value)
+                if pressure_levels:
+                    value = _select_levels(value)
+            value = value.assign_coords(time=analysis_times[selected])
             parts.append(value.astype(np.float32).load())
     if not parts:
         raise ValueError(f"{variable} has no samples on analysis clock {read_start}..{read_end}")
@@ -584,6 +746,7 @@ def standardise_month(
             variable: {
                 "table_id": field_table(spec, variable),
                 "cell_methods": str(value.attrs.get("cell_methods", "not declared")),
+                "vertical_interpolation": str(value.attrs.get("vertical_interpolation", "none")),
             }
             for variable, value in {
                 **pressure,

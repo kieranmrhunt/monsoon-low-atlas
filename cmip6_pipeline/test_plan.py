@@ -21,6 +21,7 @@ class PlanTest(unittest.TestCase):
             "hadgem-ll-canary",
             "hadgem-mm-ssp126-canary",
             "hadgem-mm-ssp585-canary",
+            "cmcc-sr5-canary",
         ):
             periods = PRESETS[name]()
             self.assertEqual(len(periods), 2)
@@ -28,6 +29,24 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(periods[0].spec.member_id, periods[1].spec.member_id)
             self.assertEqual((periods[0].core_start, periods[0].core_end), ("199006", "199009"))
             self.assertEqual((periods[1].core_start, periods[1].core_end), ("208006", "208009"))
+
+    def test_hybrid_candidates_pair_matching_ssp245_members(self) -> None:
+        for name, source, calendar in (("cmcc-sr5", "CMCC-CM2-SR5", "365_day"),):
+            periods = PRESETS[f"{name}-paired"]()
+            self.assertEqual([period.spec.source_id for period in periods], [source] * 2)
+            self.assertEqual([period.spec.member_id for period in periods], ["r1i1p1f1"] * 2)
+            self.assertEqual([period.calendar for period in periods], [calendar] * 2)
+            self.assertEqual(periods[1].spec.experiment_id, "ssp245")
+            self.assertEqual((periods[1].core_start, periods[1].core_end), ("207001", "209912"))
+            self.assertEqual(periods[1].next_halo, "full")
+
+    def test_archive_limited_candidates_have_canaries_only(self) -> None:
+        cmcc = PRESETS["cmcc-esm2-canary"]()
+        self.assertEqual((cmcc[1].core_start, cmcc[1].core_end), ("205006", "205009"))
+        ipsl = PRESETS["ipsl-canary"]()
+        self.assertEqual((ipsl[1].core_start, ipsl[1].core_end), ("205006", "205009"))
+        self.assertNotIn("cmcc-esm2-paired", PRESETS)
+        self.assertNotIn("ipsl-paired", PRESETS)
 
     def test_hadgem_pair_declares_native_360_day_calendar(self) -> None:
         periods = PRESETS["hadgem-ll-paired"]()

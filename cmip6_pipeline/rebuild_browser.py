@@ -38,6 +38,7 @@ FIXED_PAIR_DIRECTORIES = (
     "mpi-esm1-2-hr-production",
     "mpi-lr-paired",
     "mri-paired",
+    "cmcc-sr5-paired",
 )
 ADDITIONAL_PAIR_DIRECTORIES = (
     "hadgem-mm-ssp126-paired",

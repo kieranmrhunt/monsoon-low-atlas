@@ -468,6 +468,48 @@ def hadgem_mm_paired_periods(
     ]
 
 
+def hybrid_ssp245_paired_periods(
+    source_id: str,
+    institution: str,
+    grid_label: str,
+    calendar: str,
+    *,
+    canary: bool = False,
+    future_canary_year: int = 2080,
+) -> list[PeriodPlan]:
+    """Pair candidates whose SSP2-4.5 pressure fields use hybrid levels."""
+
+    supported = {
+        ("CMCC-CM2-SR5", "CMCC", "gn", "365_day"),
+        ("CMCC-ESM2", "CMCC", "gn", "365_day"),
+        ("IPSL-CM6A-LR", "IPSL", "gr", "proleptic_gregorian"),
+    }
+    identity = (source_id, institution, grid_label, calendar)
+    if identity not in supported:
+        raise ValueError(f"unsupported hybrid-level SSP2-4.5 run: {identity}")
+    historical_start, historical_end = ("199006", "199009") if canary else ("198101", "201012")
+    future_start, future_end = (
+        (f"{future_canary_year}06", f"{future_canary_year}09")
+        if canary else ("207001", "209912")
+    )
+    return [
+        PeriodPlan(
+            RunSpec("CMIP", institution, source_id, "historical", "r1i1p1f1", grid_label),
+            historical_start,
+            historical_end,
+            "full",
+            calendar,
+        ),
+        PeriodPlan(
+            RunSpec("ScenarioMIP", institution, source_id, "ssp245", "r1i1p1f1", grid_label),
+            future_start,
+            future_end,
+            "full",
+            calendar,
+        ),
+    ]
+
+
 def highresmip_paired_periods(
     source_id: str,
     institution: str,
@@ -521,6 +563,20 @@ PRESETS = {
     "hadgem-mm-ssp126-canary": lambda: hadgem_mm_paired_periods("ssp126", canary=True),
     "hadgem-mm-ssp585-paired": lambda: hadgem_mm_paired_periods("ssp585"),
     "hadgem-mm-ssp585-canary": lambda: hadgem_mm_paired_periods("ssp585", canary=True),
+    "cmcc-sr5-paired": lambda: hybrid_ssp245_paired_periods(
+        "CMCC-CM2-SR5", "CMCC", "gn", "365_day"
+    ),
+    "cmcc-sr5-canary": lambda: hybrid_ssp245_paired_periods(
+        "CMCC-CM2-SR5", "CMCC", "gn", "365_day", canary=True
+    ),
+    "cmcc-esm2-canary": lambda: hybrid_ssp245_paired_periods(
+        "CMCC-ESM2", "CMCC", "gn", "365_day", canary=True,
+        future_canary_year=2050,
+    ),
+    "ipsl-canary": lambda: hybrid_ssp245_paired_periods(
+        "IPSL-CM6A-LR", "IPSL", "gr", "proleptic_gregorian", canary=True,
+        future_canary_year=2050,
+    ),
     "highres-cnrm-paired": lambda: highresmip_paired_periods(
         "CNRM-CM6-1", "CNRM-CERFACS", "r1i1p1f2"
     ),

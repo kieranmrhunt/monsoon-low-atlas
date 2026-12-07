@@ -18,7 +18,8 @@ cd "$ATLAS_ROOT"
   --pair-root "$ATLAS_ROOT/.cmip6-runs/mpi-esm1-2-hr-production" \
   --pair-root "$ATLAS_ROOT/.cmip6-runs/hadgem-ll-paired" \
   --pair-root "$ATLAS_ROOT/.cmip6-runs/mpi-lr-paired" \
-  --pair-root "$ATLAS_ROOT/.cmip6-runs/miroc6-paired"
+  --pair-root "$ATLAS_ROOT/.cmip6-runs/miroc6-paired" \
+  --pair-root "$ATLAS_ROOT/.cmip6-runs/cmcc-sr5-paired"
 RUN_COUNT="$(wc -l < "$RUN_ROOT/run.tsv")"
 PAIR_COUNT="$(wc -l < "$RUN_ROOT/pair.tsv")"
 RUN_ID="$(sbatch --parsable --array="1-$RUN_COUNT%$RUN_COUNT" scripts/cmip6_impact_run.slurm "$RUN_ROOT/run.tsv")"

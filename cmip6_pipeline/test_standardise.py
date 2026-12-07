@@ -12,11 +12,13 @@ import xarray as xr
 from cmip6_pipeline.model_calendar import time_axis
 from cmip6_pipeline.source import RunSpec, SourceSegment
 from cmip6_pipeline.standardise import (
+    _hybrid_to_pressure_levels,
     _hourly_precipitation,
     _open_stitched_variable,
     _open_variable,
     _select_levels,
     field_table,
+    uses_hybrid_pressure,
 )
 
 
@@ -68,6 +70,58 @@ class StandardiseTest(unittest.TestCase):
         for experiment in ("historical", "ssp245"):
             spec = RunSpec("CMIP", "MOHC", "HadGEM3-GC31-LL", experiment, "r1i1p1f3")
             self.assertEqual(field_table(spec, "psl"), "6hrPlev")
+
+    def test_supported_scenario_uses_hybrid_pressure_fields(self) -> None:
+        spec = RunSpec(
+            "ScenarioMIP", "CMCC", "CMCC-CM2-SR5", "ssp245", "r1i1p1f1", "gn"
+        )
+        for variable in ("ua", "va", "ta", "hus"):
+            self.assertTrue(uses_hybrid_pressure(spec, variable))
+            self.assertEqual(field_table(spec, variable), "6hrLev")
+        self.assertFalse(uses_hybrid_pressure(spec, "psl"))
+        self.assertEqual(field_table(spec, "psl"), "6hrPlev")
+        historical = RunSpec(
+            "CMIP", "CMCC", "CMCC-CM2-SR5", "historical", "r1i1p1f1", "gn"
+        )
+        self.assertFalse(uses_hybrid_pressure(historical, "ua"))
+        self.assertTrue(uses_hybrid_pressure(historical, "ta"))
+        self.assertTrue(uses_hybrid_pressure(historical, "hus"))
+        self.assertEqual(field_table(historical, "hus"), "6hrLev")
+
+    def test_hybrid_centre_coefficients_are_interpolated_in_log_pressure(self) -> None:
+        surface_pressure = np.asarray([100000.0, 80000.0], dtype=np.float32)
+        multipliers = np.asarray([1.0, 0.8, 0.6, 0.4], dtype=np.float64)
+        pressure = multipliers[:, None] * surface_pressure[None, :]
+        values = np.log(pressure).astype(np.float32)[None, :, None, :]
+        dataset = xr.Dataset(
+            {
+                "ua": (("time", "lev", "lat", "lon"), values),
+                "ps": (("time", "lat", "lon"), surface_pressure[None, None, :], {"units": "Pa"}),
+                "a": (("lev",), np.zeros(4)),
+                "b": (("lev",), multipliers),
+                "p0": ((), 100000.0, {"units": "Pa"}),
+            },
+            coords={"time": [pd.Timestamp("2000-01-01")], "lev": range(4), "lat": [0.0], "lon": [80.0, 81.0]},
+        )
+        result = _hybrid_to_pressure_levels(dataset, "ua", np.asarray([0]))
+        np.testing.assert_allclose(result[0, :, 0, 0], np.log(np.asarray([85000, 70000, 50000])), rtol=1e-6)
+        self.assertTrue(np.isnan(result[0, 0, 0, 1]))
+        np.testing.assert_allclose(result[0, 1:, 0, 1], np.log(np.asarray([70000, 50000])), rtol=1e-6)
+
+    def test_hybrid_interface_coefficients_form_layer_centres(self) -> None:
+        interfaces = np.asarray([100000.0, 80000.0, 60000.0, 40000.0])
+        centres = 0.5 * (interfaces[:-1] + interfaces[1:])
+        dataset = xr.Dataset(
+            {
+                "ua": (("time", "presnivs", "lat", "lon"), np.log(centres)[None, :, None, None]),
+                "ps": (("time", "lat", "lon"), np.asarray([[[100000.0]]]), {"units": "Pa"}),
+                "ap": (("klevp1",), interfaces, {"units": "Pa"}),
+                "b": (("klevp1",), np.zeros(4)),
+            },
+            coords={"time": [pd.Timestamp("2000-01-01")], "presnivs": range(3), "lat": [0.0], "lon": [80.0]},
+        )
+        result = _hybrid_to_pressure_levels(dataset, "ua", np.asarray([0]))
+        np.testing.assert_allclose(result[0, :, 0, 0], np.log(np.asarray([85000, 70000, 50000])), rtol=1e-6)
 
     def test_stitched_source_joins_historical_and_scenario_on_one_clock(self) -> None:
         historical = RunSpec(
