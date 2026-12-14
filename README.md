@@ -212,7 +212,9 @@ and UKMO TIGGE data are CC BY 4.0; BoM, CMA, CPTEC, IMD, JMA, Météo-France and
 NCMRWF are CC BY-NC 4.0. The public manifest retains the provider and licence
 for every model rather than presenting TIGGE as one homogeneous system.
 
-The ECDS queue gives priority to initialisations near the 14 ERA5 genesis dates in June–September 2026. The submission job sends one request at a time. A separate job collects the results for local tracking. A trial combines the 00 and 12 UTC DWD forecasts for 30 June. If the trial fails, each cycle returns to the queue separately.
+The [TIGGE download plan](docs/tigge-retrieval.md) gives priority to the 14 ERA5 genesis dates in June–September 2026. The first test combines the DWD forecasts for 00 and 12 UTC on 30 June. Larger requests depend on the retrieval time per forecast and the checks on each published run.
+
+The NCEP series uses NOAA GEFS from 2017. The same start can appear under GEFS and NCEP TIGGE ENS. Use one series for comparisons.
 
 The Met Office rolling MOGREPS-G archive can be captured before its oldest
 objects expire with:

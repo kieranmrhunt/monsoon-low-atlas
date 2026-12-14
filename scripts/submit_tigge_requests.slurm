@@ -19,6 +19,7 @@ PYTHON="${LPS_FORECAST_PYTHON:-/home/users/kieran/miniconda3/envs/py311/bin/pyth
 
 cd "$ATLAS_ROOT"
 exec "$PYTHON" -m forecast_pipeline.submit_tigge_requests \
+  --quick-if-busy \
   --plan "$PLAN" \
   --run-root "$RUN_ROOT" \
   --public-root "$PUBLIC_ROOT" \

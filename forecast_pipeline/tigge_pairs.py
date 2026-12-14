@@ -1,4 +1,4 @@
-"""Recover a scheduled, same-day 00/12 UTC pair as two independent TIGGE cycles."""
+"""Split 00/12 UTC TIGGE requests into independently verified forecast runs."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from contextlib import ExitStack
+from datetime import timedelta
 from pathlib import Path
 
 import requests
@@ -15,6 +16,23 @@ from eccodes import CodesInternalError, codes_get, codes_get_message, codes_grib
 from .forecast_core import parse_cycle
 from .sources import MODEL_DEFINITIONS, TIGGE_CENTRES, TiggeAdapter
 from .tigge_inputs import retain_grib
+
+
+MAX_DAYS = 4
+
+
+def batch_request(request: dict, cycles: list[str]) -> dict:
+    """Use the ECDS inclusive date range only for a complete rectangle of starts."""
+    if not 2 <= len(cycles) <= 2 * MAX_DAYS or len(cycles) % 2:
+        raise ValueError("Invalid number of TIGGE starts")
+    start = parse_cycle(cycles[0])
+    expected = [(start + timedelta(hours=12 * i)).strftime("%Y%m%d%H") for i in range(len(cycles))]
+    if start.hour or cycles != expected:
+        raise ValueError("TIGGE batch must cover consecutive complete UTC days")
+    date = start.strftime("%Y-%m-%d")
+    if len(cycles) > 2:
+        date += "/" + parse_cycle(cycles[-1]).strftime("%Y-%m-%d")
+    return dict(request, date=date, time=["00:00:00", "12:00:00"])
 
 
 def paired_jobs(run_root: Path, pending_ids: set[str], wanted_models: set[str]) -> dict[str, dict]:
@@ -59,15 +77,20 @@ def split_grib(source: Path, targets: dict[str, Path], model: str, steps: tuple[
         raise ValueError("TIGGE pair contains unreadable bytes")
     required = [("msl", 0), ("10u", 10), ("10v", 10)]
     required.extend((parameter, level) for level in (500, 700, 850) for parameter in ("u", "v"))
+    control = {("cf", 0)} if "cf" in centre.forecast_types else set()
+    perturbed = MODEL_DEFINITIONS[model].expected_members - len(control)
+    expected = control | {("pf", i) for i in range(1, perturbed + 1)}
     for cycle, keys in fields.items():
         members = {key[0] for key in keys}
-        if (len(members) != MODEL_DEFINITIONS[model].expected_members
-                or {kind for kind, number in members} != set(centre.forecast_types)):
+        if members != expected:
             raise ValueError(f"Incomplete ensemble for {model} {cycle}")
         for member in members:
             for step in steps:
                 if any((member, step, name, level) not in keys for name, level in required):
                     raise ValueError(f"Incomplete fields for {model} {cycle} {member} +{step}")
+                # Some centres omit the zero-hour precipitation accumulation.
+                if step > 0 and (member, step, "tp", 0) not in keys:
+                    raise ValueError(f"Missing precipitation for {model} {cycle} {member} +{step}")
 
 
 def recover_pair(attempt: dict, key: str, run_root: Path, cycle_steps: dict) -> list[dict]:
@@ -76,14 +99,12 @@ def recover_pair(attempt: dict, key: str, run_root: Path, cycle_steps: dict) -> 
     )
 
     model, cycles, job_id = attempt["model"], attempt["pair_cycles"], attempt["job_id"]
-    day = cycles[0][:8]
-    if cycles != [day + "00", day + "12"]:
-        raise ValueError("Unrecognised TIGGE pair")
     steps = cycle_steps[model, cycles[0]]
-    if steps != cycle_steps[model, cycles[1]]:
-        raise ValueError("Paired cycles have different forecast leads")
+    if any(steps != cycle_steps[model, cycle] for cycle in cycles):
+        raise ValueError("Batched cycles have different forecast leads")
     adapter = TiggeAdapter(model, workers=1)
     requests = {cycle: adapter.ecds_request(parse_cycle(cycle), steps) for cycle in cycles}
+    expected = batch_request(requests[cycles[0]], cycles)
     receipt = get_json(f"{JOBS_URL}/{job_id}/receipt", key)
     finish = receipt.get("finished-at")
     available = finish or receipt.get("updated-at") or receipt["created-at"]
@@ -95,7 +116,6 @@ def recover_pair(attempt: dict, key: str, run_root: Path, cycle_steps: dict) -> 
         "first_step_hours": steps[0], "horizon_hours": steps[-1],
     }
     records = [dict(common, cycle=cycle, request=requests[cycle]) for cycle in cycles]
-    expected = dict(requests[cycles[0]], time=["00:00:00", "12:00:00"])
     if receipt.get("collection-id") != adapter.DATASET or receipt.get("request") != expected:
         return [dict(record, pair_invalid="Unexpected paired receipt") for record in records]
     asset = result_metadata(dict(common), key)
@@ -106,7 +126,7 @@ def recover_pair(attempt: dict, key: str, run_root: Path, cycle_steps: dict) -> 
     cache = run_root / "raw-tigge"
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".pair-", dir=cache) as tmp:
-        source = Path(tmp) / "both.grib"
+        source = Path(tmp) / "batch.grib"
         targets = {cycle: Path(tmp) / f"{cycle}.grib" for cycle in cycles}
         try:
             download_asset(asset, source)

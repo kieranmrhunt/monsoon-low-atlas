@@ -84,6 +84,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pair-trial", nargs=2, metavar=("MODEL", "YYYYMMDD"),
                         help="Try the two runs of one unattempted model day in a single ECDS retrieval")
+    parser.add_argument("--batch-days", type=int, choices=(0, 1, 2, 4),
+                        help="Maximum consecutive JJAS days per request after the trial passes (0 disables)")
     args = parser.parse_args()
     events = jjas_genesis(args.catalogue, args.year)
     plan = json.loads(args.plan.read_text())
@@ -105,6 +107,10 @@ def main() -> None:
         if len({(item.get("first_step_hours", 0), item["horizon_hours"]) for item in pair}) != 1:
             parser.error("Both cycles must have the same lead times")
         result["pair_trial"] = {"model": model, "date": date}
+    if args.batch_days is not None:
+        if args.batch_days and not result.get("pair_trial", {}).get("date", "").startswith(str(args.year)):
+            parser.error("Set a pair trial in the selected season before enabling batches")
+        result["batch_days"] = args.batch_days
     if args.plan.resolve() == args.output.resolve():
         backup = args.plan.with_name(f"plan-before-genesis-{utc_now():%Y%m%dT%H%M%S%fZ}.json")
         atomic_write_json(backup, plan)

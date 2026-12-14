@@ -25,7 +25,9 @@ from .recover_tigge_jobs import (
     get_json,
     staged_cycle_complete,
 )
-from .sources import TiggeAdapter
+from .sources import TiggeAdapter, tigge_archive_provider
+from .tigge_batching import batch_days, companions
+from .tigge_pairs import batch_request
 from .update import read_manifest
 
 
@@ -129,14 +131,25 @@ def _reconcile_attempts(
     now: datetime,
     receipt_loader: ReceiptLoader | None,
     max_failure_details: int,
+    *,
+    retry_after_hours: float = 36.0,
 ) -> list[dict[str, str]]:
     """Record terminal outcomes, including asynchronous quota rejections."""
     by_id = {str(job["jobID"]): job for job in active_jobs}
-    unresolved = {
-        str(a["job_id"]) for a in state.get("attempts", [])
-        if a.get("job_id") and a.get("status") not in TERMINAL_STATUSES
-        and str(a["job_id"]) not in by_id
-    }
+    retry_after = timedelta(hours=retry_after_hours)
+    unresolved: set[str] = set()
+    for attempt in state.get("attempts", []):
+        job_id = str(attempt.get("job_id") or "")
+        if not job_id or job_id in by_id or attempt.get("status") in TERMINAL_STATUSES:
+            continue
+        if attempt.get("status") == "unknown":
+            # Check once at the retry boundary before retiring a missing ID.
+            # The account-wide active listing can still revive it on any pass.
+            submitted = _parse_time(attempt.get("submitted_utc"))
+            checked = _parse_time(attempt.get("status_checked_utc"))
+            if submitted and checked and submitted + retry_after <= checked <= now:
+                continue
+        unresolved.add(job_id)
     if unresolved:
         by_id.update({
             str(job["jobID"]): job
@@ -170,11 +183,20 @@ def _reconcile_attempts(
                     for attempt in pending[job_id]:
                         _failure_detail(attempt, receipt)
                 except Exception as error:
+                    code = getattr(getattr(error, "response", None), "status_code", None)
+                    if code in {404, 410}:
+                        # An old receipt can disappear when ECDS prunes its history.
+                        # Retry recent misses through the retry and quota windows.
+                        for attempt in pending[job_id]:
+                            finished = _parse_time(attempt.get("finished_utc"))
+                            if finished and now - finished >= max(retry_after, timedelta(hours=6)):
+                                attempt["failure_kind"] = "receipt_unavailable"
                     errors.append({"job_id": job_id, "message": _safe_error(error)})
     queue_failures = [
         a for a in state.get("attempts", [])
         if a.get("failure_kind") == "queue_limit"
-        or (a.get("status") == "rejected" and not a.get("failure_kind"))
+        or (a.get("status") == "rejected"
+            and (not a.get("failure_kind") or a["failure_kind"] == "receipt_unavailable"))
     ]
     if queue_failures:
         # A known rejection with an unavailable receipt is also a reason to
@@ -241,8 +263,7 @@ def _public_cycles(public_root: Path) -> set[tuple[str, str]]:
     }
 
 
-def _recovery_status(run_root: Path) -> tuple[set[tuple[str, str]], set[str], set[str]]:
-    records = _load_json(run_root / "ecds-recovery.json", {}).get("records", [])
+def _recovery_status(records: list[dict]) -> tuple[set[tuple[str, str]], set[str], set[str]]:
     recovered = {
         (str(item["model"]), str(item["cycle"])) for item in records
         if item.get("model") and item.get("cycle")
@@ -365,12 +386,18 @@ def pump(
     ]
     reconciliation_errors = _reconcile_attempts(
         client, state, active_jobs, now, receipt_loader, max_failure_details,
+        retry_after_hours=retry_after_hours,
     )
     active_cycles = _active_remote_cycles(active_jobs, state)
 
     public = _public_cycles(public_root)
-    recovered, expired_jobs, invalid_pairs = _recovery_status(run_root)
+    inventory = _load_json(run_root / "ecds-recovery.json", {}).get("records", [])
+    recovered, expired_jobs, invalid_pairs = _recovery_status(inventory)
     retry_jobs = expired_jobs | invalid_pairs
+    for attempt in state.get("attempts", []):
+        # A later successful single replaces the failed result in the inventory.
+        if attempt.get("pair_cycles") and attempt.get("job_id") in retry_jobs:
+            attempt["batch_unusable"] = True
     latest = _latest_attempts(state)
     attempt_counts: dict[tuple[str, str], int] = {}
     for attempt in state.get("attempts", []):
@@ -385,6 +412,7 @@ def pump(
     candidates: list[dict[str, Any]] = []
     skipped = {
         "published": 0,
+        "other_provider": 0,
         "staged": 0,
         "raw_cache": 0,
         "remote_success": 0,
@@ -406,6 +434,10 @@ def pump(
         key = (str(item["model"]), str(item["cycle"]))
         if key in public:
             skipped["published"] += 1
+            continue
+        # The tracking adapter would discard an ECDS result for these runs.
+        if tigge_archive_provider(key[0], parse_cycle(key[1])) != "ECMWF ECDS TIGGE archive":
+            skipped["other_provider"] += 1
             continue
         if staged_cycle_complete(run_root, *key):
             skipped["staged"] += 1
@@ -463,7 +495,19 @@ def pump(
     if max_submissions is not None:
         available_slots = min(available_slots, max(0, max_submissions))
     selected = candidates[:available_slots]
-    peer = _pair_for_trial(selected[0], candidates, plan, state, latest) if sequential and selected else None
+    partners = []
+    trial = False
+    if sequential and selected:
+        head = selected[0]
+        peer = _pair_for_trial(head, candidates, plan, state, latest)
+        if peer:
+            partners = [peer]
+            trial = True
+        elif plan.get("batch_days") and head["model"] not in state.get("batch_errors", {}):
+            days = batch_days(head["model"], plan, state, inventory, public)
+            if days:
+                partners = companions(head, candidates, latest, days, plan["pair_trial"]["date"][:4])
+    batch = sorted(row["cycle"] for row in [*selected, *partners]) if partners else []
     submitted: list[dict[str, Any]] = []
     submission_errors: list[dict[str, str]] = []
     queue_full = len(queued_jobs) >= capacity or backoff_active
@@ -473,8 +517,9 @@ def pump(
             model, cycle = str(item["model"]), str(item["cycle"])
             adapter = TiggeAdapter(model, workers=1)
             request = adapter.ecds_request(parse_cycle(cycle), _steps(item))
-            if peer:
-                request["time"] = ["00:00:00", "12:00:00"]
+            if partners:
+                request = batch_request(request, batch)
+            if trial:
                 state.setdefault("pair_trials", []).append(plan["pair_trial"])
             try:
                 remote = client.submit(TiggeAdapter.DATASET, request)
@@ -484,6 +529,8 @@ def pump(
                     queue_full = True
                     _queue_backoff(state, now)
                     break
+                if partners:
+                    state.setdefault("batch_errors", {})[model] = iso_z(now)
                 if "priority_rank" not in item:
                     next_cursor = (int(item["_plan_index"]) + 1) % len(cycles)
                 continue
@@ -498,9 +545,11 @@ def pump(
                 "priority_cases": item.get("priority_cases", []),
             }
             records = [record]
-            if peer:
-                record["pair_cycles"] = sorted([cycle, peer["cycle"]])
-                records.append({**record, "cycle": peer["cycle"], "priority_cases": peer.get("priority_cases", [])})
+            if partners:
+                # Preserve the original pair_cycles field in the recovery ledger.
+                record["pair_cycles"] = batch
+                records.extend({**record, "cycle": row["cycle"], "priority_cases": row.get("priority_cases", [])}
+                               for row in partners)
             state.setdefault("attempts", []).extend(records)
             submitted.append(record)
             # A crash or failed status read must not lose the ID of a request
@@ -531,8 +580,8 @@ def pump(
                     _queue_backoff(state, now)
                 break
             finally:
-                if peer:
-                    records[1].update({k: v for k, v in record.items() if k not in {"cycle", "priority_cases"}})
+                for partner in records[1:]:
+                    partner.update({k: v for k, v in record.items() if k not in {"cycle", "priority_cases"}})
                 atomic_write_json(state_path, state)
             if "priority_rank" not in item:
                 next_cursor = (int(item["_plan_index"]) + 1) % len(cycles)
@@ -566,7 +615,7 @@ def pump(
             for item in candidates if "priority_rank" in item
         ][:20],
         "selected_for_submission": len(selected),
-        "paired_cycles": sorted([selected[0]["cycle"], peer["cycle"]]) if peer else [],
+        "paired_cycles": batch,
         "submitted": sum(a["status"] in ACTIVE_STATUSES | {"successful"} for a in submitted),
         "submission_attempts": len(submitted),
         "rejected_submissions": sum(a["status"] == "rejected" for a in submitted),
@@ -617,8 +666,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-attempts-per-cycle", type=int, default=6)
     parser.add_argument("--initial-cursor", type=int, default=0)
     parser.add_argument("--max-failure-details", type=int, default=40)
+    parser.add_argument("--quick-if-busy", action="store_true",
+                        help="Between full scans, check only for an available account slot")
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args()
+
+
+def busy_between_scans(client, state_path: Path, now: datetime) -> bool:
+    """Keep the 15-minute full scan. Intervening polls need only the active list."""
+    previous = _parse_time(_load_json(state_path, {}).get("updated_utc"))
+    if previous is None or not timedelta(0) <= now - previous < timedelta(minutes=13):
+        return False
+    return any(job.get("status") in ACTIVE_STATUSES for job in _job_payload(client))
 
 
 def main() -> None:
@@ -647,6 +706,11 @@ def main() -> None:
         print("Another TIGGE submission pump is active; no requests submitted.")
         return
     with lock:
+        if args.quick_if_busy and busy_between_scans(
+            client, args.state or args.run_root / "ecds-submit-state.json", datetime.now(UTC)
+        ):
+            print("ECDS still has an active request. No submission needed.")
+            return
         result = pump(
             args.plan,
             args.run_root,
