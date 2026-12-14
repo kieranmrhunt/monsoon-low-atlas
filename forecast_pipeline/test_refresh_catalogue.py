@@ -186,6 +186,24 @@ class CatalogueRefreshTests(unittest.TestCase):
         self.seed(self.staging)
         self.merge_sources(self.staging)
 
+    def test_subset_retry_reports_missing_and_partial_runs_across_parent_plan(self):
+        self.seed(self.root, include_cycle=False)
+        self.seed(self.staging)
+        first = {"model": "aigefs", "cycle": "2026060100", "horizon_hours": 6}
+        other = dict(first, cycle="2026060112")
+        parent = {"manifest_key": "dynamical_archive", "schema": "mla-dynamical-plan-v1",
+                  "cycles": [first, other]}
+        plan = self.temp / "retry.json"
+        atomic_write_json(plan, {"cycles": [first], "coverage_plan": parent})
+        self.merge_sources(self.staging, "--plan", plan)
+        record = json.loads((self.root / "manifest.json").read_text())["dynamical_archive"]
+        self.assertEqual(record["planned_cycles"], 2)
+        self.assertEqual(record["available_cycles"], 1)
+        self.assertEqual(record["missing_cycles"], ["aigefs:2026060112"])
+        self.assertEqual(record["partial_cycles"], ["aigefs:2026060100"])
+        self.assertEqual(record["status"], "incomplete")
+        self.assertNotIn("coverage_plan", record)
+
     def test_invalid_second_source_does_not_replace_an_existing_cycle(self):
         self.seed(self.root)
         original = self.snapshot()

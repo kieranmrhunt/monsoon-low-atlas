@@ -125,6 +125,13 @@ def main():
         "cycles": rows, "pending_cycles": pending,
         "desired_cycles": len(rows), "already_available_cycles": len(rows) - len(pending),
     }
+    if args.reuse_plan:
+        # Only submit the selected dates, but report on the full parent inventory.
+        original = prior.get("coverage_plan", prior)
+        plan["coverage_plan"] = {
+            key: value for key, value in original.items()
+            if key not in {"pending_cycles", "inventory_source", "coverage_plan"}
+        }
     atomic_write_json(args.output, plan)
     args.jobs.parent.mkdir(parents=True, exist_ok=True)
     args.jobs.write_text("".join(f"{i}\t{row['model']}\t{row['cycle']}\t{row['horizon_hours']}\t0\n"

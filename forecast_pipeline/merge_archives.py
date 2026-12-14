@@ -240,7 +240,9 @@ def main() -> None:
         }
         complete = True
         if args.plan:
-            plan = json.loads(args.plan.read_text(encoding="utf-8"))
+            task = json.loads(args.plan.read_text(encoding="utf-8"))
+            plan = task.get("coverage_plan", task)
+            requested = {f"{row['model']}:{row['cycle']}" for row in task["cycles"]}
             required_weather = set(plan.get("required_weather_fields", []))
             planned = {
                 f"{item['model']}:{item['cycle']}": (
@@ -249,8 +251,11 @@ def main() -> None:
                 )
                 for item in plan["cycles"]
             }
+            if not requested.issubset(planned):
+                raise ValueError("Retry cycles are outside the original forecast inventory")
             available = {}
             available_weather = {}
+            partial = set()
             for item in manifest.get(collection_key, []):
                 cycle_time = datetime.fromisoformat(str(item["cycle_utc"]).replace("Z", "+00:00"))
                 valid_start = datetime.fromisoformat(
@@ -262,6 +267,9 @@ def main() -> None:
                     int(round((valid_start - cycle_time).total_seconds() / 3600)),
                 )
                 available_weather[key] = set(item.get("weather_fields", []))
+                if (plan.get("schema") == "mla-dynamical-plan-v1" and key in planned
+                        and int(item.get("members_available") or 0) < MODEL_DEFINITIONS[item["model"]].expected_members):
+                    partial.add(key)
             complete_keys = {
                 key
                 for key, (horizon, first_step) in planned.items()
@@ -270,13 +278,16 @@ def main() -> None:
                 and required_weather.issubset(available_weather.get(key, set()))
             }
             missing = sorted(set(planned) - complete_keys)
-            complete = not missing
+            # A narrow retry can finish while the parent inventory still has gaps.
+            complete = requested.issubset(complete_keys)
             manifest_key = str(plan.get("manifest_key", "archive_backfill"))
             manifest[manifest_key] = {
                 **{key: value for key, value in plan.items() if key not in {"cycles", "pending_cycles"}},
-                "status": "complete" if complete else "incomplete",
+                "status": "incomplete" if missing or partial else "complete",
                 "planned_cycles": len(planned),
                 "available_cycles": len(complete_keys),
+                **({"partial_cycles": sorted(partial & complete_keys)}
+                   if plan.get("schema") == "mla-dynamical-plan-v1" else {}),
                 "missing_cycles": missing,
                 "merged_utc": manifest["generated_utc"],
             }
