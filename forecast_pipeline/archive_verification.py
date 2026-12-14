@@ -8,6 +8,8 @@ import gzip
 import json
 import math
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
@@ -305,7 +307,21 @@ def _occurrence_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return output
 
 
-def build_summary(root: Path, core: Path) -> dict[str, Any]:
+def _start_reader(root: Path, core: Path) -> None:
+    global _archive_root, _archive_verifier
+    _archive_root, _archive_verifier = root, AtlasVerifier(core)
+
+
+def _read_cycle(entry, root=None, verifier=None):
+    try:
+        if root is None:
+            root, verifier = _archive_root, _archive_verifier
+        return payload_records(_read_json(root / entry["url"]), verifier)
+    except Exception as error:
+        return {"model": entry.get("model"), "cycle": entry.get("cycle"), "error": str(error)}
+
+
+def build_summary(root: Path, core: Path, workers: int = 1) -> dict[str, Any]:
     manifest = _read_json(root / "archive-manifest.json.gz")
     verifier = AtlasVerifier(core)
     position: list[dict[str, Any]] = []
@@ -313,17 +329,21 @@ def build_summary(root: Path, core: Path) -> dict[str, Any]:
     occurrence: list[dict[str, Any]] = []
     failures = []
     entries = [*manifest.get("archive", []), *manifest.get("tigge_archive", [])]
-    for index, entry in enumerate(entries, start=1):
-        try:
-            payload = _read_json(root / entry["url"])
-            payload_position, payload_lifecycle, payload_occurrence = payload_records(payload, verifier)
-            position.extend(payload_position)
-            lifecycle.extend(payload_lifecycle)
-            occurrence.extend(payload_occurrence)
-        except Exception as error:  # retain all usable archive evidence
-            failures.append({"model": entry.get("model"), "cycle": entry.get("cycle"), "error": str(error)})
-        if index % 500 == 0:
-            print(f"read {index}/{len(entries)} archive cycles", flush=True)
+    # Preserve input order so the result is independent of worker count.
+    executor = (ProcessPoolExecutor(workers, initializer=_start_reader, initargs=(root, core))
+                if workers > 1 else nullcontext())
+    with executor as pool:
+        results = (pool.map(_read_cycle, entries, chunksize=16) if pool else
+                   (_read_cycle(entry, root, verifier) for entry in entries))
+        for index, result in enumerate(results, start=1):
+            if isinstance(result, dict):
+                failures.append(result)
+            else:
+                position.extend(result[0])
+                lifecycle.extend(result[1])
+                occurrence.extend(result[2])
+            if index % 500 == 0:
+                print(f"read {index}/{len(entries)} archive cycles", flush=True)
     models = {
         str(model["id"]): {key: model.get(key) for key in ("label", "kind", "colour", "centre")}
         for model in manifest.get("models", [])
@@ -377,9 +397,13 @@ def main() -> None:
     parser.add_argument("--archive-root", type=Path, required=True)
     parser.add_argument("--core", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--require-complete", action="store_true")
     args = parser.parse_args()
     output = args.output or args.archive_root / "verification-summary.json.gz"
-    summary = build_summary(args.archive_root, args.core)
+    summary = build_summary(args.archive_root, args.core, args.workers)
+    if args.require_complete and summary["coverage"]["archive_cycles_failed"]:
+        raise RuntimeError(f"Archive validation failed: {summary['coverage']['failures'][:3]}")
     atomic_write_json_gz(output, summary)
     print(json.dumps({"output": str(output), **summary["coverage"]}, indent=2))
 

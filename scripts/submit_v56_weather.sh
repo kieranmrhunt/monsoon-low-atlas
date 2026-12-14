@@ -3,7 +3,7 @@ set -euo pipefail
 
 ATLAS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PYTHON="${LPS_PYTHON:-/home/users/kieran/miniconda3/envs/py311/bin/python}"
-CATALOGUE="${LPS_WEATHER_CATALOGUE:-$ATLAS_ROOT/../lps-v5.3-continuity-framework/production/v5.6/public-release/lps_v5.6-era5-1940-2025-core.parquet}"
+CATALOGUE="${LPS_WEATHER_CATALOGUE:-$ATLAS_ROOT/../extension-202609-monthly/catalogue/candidate-release/lps_v5.6-era5-1940-202609-core.parquet}"
 OUTPUT="${LPS_WEATHER_OUT:-/home/users/kieran/incompass/public/kieran/track_data/LPS/atlas-weather-v5.6-r1}"
 OLD_GENERAL="${LPS_WEATHER_OLD_GENERAL:-/home/users/kieran/incompass/public/kieran/track_data/LPS/atlas-weather-v5.4.2-r2}"
 OLD_PRECIP="${LPS_WEATHER_OLD_PRECIP:-/home/users/kieran/incompass/public/kieran/track_data/LPS/atlas-weather-v5.4.2-r5}"

@@ -104,7 +104,7 @@ def display_name(value: object) -> str:
     return " / ".join(item.title() for item in parts)
 
 
-def read_ibtracs(paths: list[Path]) -> list[Storm]:
+def read_ibtracs(paths: list[Path], last_year: int) -> list[Storm]:
     frames = []
     for path in paths:
         frame = pd.read_csv(
@@ -120,7 +120,7 @@ def read_ibtracs(paths: list[Path]) -> list[Storm]:
             frame["ISO_TIME"].notna()
             & frame["LAT"].notna()
             & frame["LON"].notna()
-            & frame["ISO_TIME"].dt.year.between(1940, 2025)
+            & frame["ISO_TIME"].dt.year.between(1940, last_year)
             & frame["LAT"].between(-15, 55)
             & frame["LON"].between(35, 155)
         ]
@@ -270,7 +270,7 @@ def main() -> None:
     catalogue = catalogue.loc[observed].copy()
     catalogue.sort_values([identity_field, "time"], kind="mergesort", inplace=True)
 
-    storms = read_ibtracs(args.ibtracs)
+    storms = read_ibtracs(args.ibtracs, int(catalogue["time"].dt.year.max()))
     storms_by_year: dict[int, set[int]] = defaultdict(set)
     for index, storm in enumerate(storms):
         start_year = pd.Timestamp(storm.start_ns, tz="UTC").year

@@ -19,10 +19,6 @@ if [[ ! -f "$MANIFEST" ]]; then
   echo "Missing archive manifest: $MANIFEST" >&2
   exit 1
 fi
-if [[ -f "$SUMMARY" && "$SUMMARY" -nt "$MANIFEST" ]]; then
-  echo "Forecast verification is already current."
-  exit 0
-fi
 if [[ ! -f "$BUILD_MANIFEST" ]]; then
   echo "Missing atlas build manifest: $BUILD_MANIFEST" >&2
   exit 1
@@ -35,9 +31,14 @@ if [[ ! -f "$CORE" ]]; then
   exit 1
 fi
 
+if [[ -f "$SUMMARY" && "$SUMMARY" -nt "$MANIFEST" && "$SUMMARY" -nt "$CORE" ]]; then
+  echo "Forecast verification is already current."
+  exit 0
+fi
+
 cd "$ATLAS_ROOT"
 "$PYTHON" -m forecast_pipeline.archive_verification \
   --archive-root "$OUTPUT" \
   --core "$CORE" \
-  --output "$SUMMARY"
+  --workers "${SLURM_CPUS_PER_TASK:-1}" --require-complete --output "$SUMMARY"
 chmod 0644 "$SUMMARY"

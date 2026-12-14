@@ -17,7 +17,7 @@ CACHE_ROOT="${3:-$RUN_ROOT/members}"
 PYTHON="${LPS_FORECAST_PYTHON:-/home/users/kieran/miniconda3/envs/py311/bin/python}"
 ROW="$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$JOBS")"
 IFS=$'\t' read -r INDEX CYCLE MEMBER <<< "$ROW"
-[[ "$CYCLE" =~ ^[0-9]{10}$ && "$MEMBER" =~ ^p[0-9]{2}$ ]]
+[[ "$CYCLE" =~ ^[0-9]{10}$ && "$MEMBER" =~ ^p([0-2][0-9]|30)$ ]]
 OUTPUT="$CACHE_ROOT/$CYCLE/$MEMBER.npz"
 if [[ -s "$OUTPUT" ]]; then
 	echo "Reusing completed AIGEFS member shard $OUTPUT"

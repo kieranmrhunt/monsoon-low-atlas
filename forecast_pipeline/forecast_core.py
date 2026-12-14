@@ -43,6 +43,7 @@ MANIFEST_LOCK_STALE_SECONDS = 600.0
 LATEST_CLIENT_MANIFEST = "latest-manifest.json.gz"
 ARCHIVE_CLIENT_MANIFEST = "archive-manifest.json.gz"
 RECENT_WINDOW_HOURS = 72
+CLIENT_COVERAGE_DAYS = 14
 MAX_PUBLISHED_TRACK_SPEED_KMH = 200.0
 
 
@@ -676,6 +677,78 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             os.unlink(temporary_name)
 
 
+def client_cycle_coverage(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Separate missing scheduled starts from the historical TIGGE work queue.
+
+    The rolling window ends at each stream's latest published cycle. This avoids
+    reporting provider latency as an outage. For historical dates the finalizer
+    records the exact missing keys. Take only those keys and remove any that a
+    subsequent cycle publication has already filled.
+    """
+
+    # plan_recent imports this module. Defer the import until publication.
+    from .plan_recent import recent_cycle_is_scheduled
+    from .sources import MODEL_DEFINITIONS
+
+    published = {
+        f"{entry.get('model')}:{entry.get('cycle')}"
+        for collection in ("archive", "tigge_archive")
+        for entry in manifest.get(collection, [])
+    }
+    missing: set[str] = set()
+    for model, latest in manifest.get("latest", {}).items():
+        if model not in MODEL_DEFINITIONS or not isinstance(latest, dict):
+            continue
+        try:
+            newest = datetime.fromisoformat(str(latest["cycle_utc"]).replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            continue
+        if newest.tzinfo is None:
+            continue
+        newest = newest.astimezone(UTC)
+        if newest.minute or newest.second or newest.microsecond or not recent_cycle_is_scheduled(model, newest):
+            continue
+        # Also count a live-only cycle as delivered, even if the archive writer
+        # has not copied it into the permanent index yet.
+        published.add(f"{model}:{cycle_id(newest)}")
+        published.update(f"{model}:{item.get('cycle')}" for item in manifest.get("recent", {}).get(model, []))
+        for offset in range(6, CLIENT_COVERAGE_DAYS * 24, 6):
+            time = newest - timedelta(hours=offset)
+            if recent_cycle_is_scheduled(model, time):
+                missing.add(f"{model}:{cycle_id(time)}")
+
+    # The June–September 2026 AIFS ENS plan sampled every six hours. Reject
+    # subsets and unrelated plans that may later reuse this manifest key.
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    end = datetime(2026, 10, 1, tzinfo=UTC)
+    hours = (end - start).days * 24
+    dynamical = manifest.get("dynamical_archive", {})
+    if (
+        dynamical.get("models") == ["aifs-ens"]
+        and dynamical.get("planned_cycles") == hours // 6
+        and dynamical.get("start_utc") == iso_z(start)
+        and dynamical.get("end_utc") == iso_z(end - timedelta(minutes=1))
+    ):
+        plan = set(dynamical.get("missing_cycles", []))
+        missing.update(plan.intersection(
+            f"aifs-ens:{cycle_id(start + timedelta(hours=h))}" for h in range(0, hours, 6)
+        ))
+
+    # ECDS eligibility in the 2 December 2026 full JJAS plan was 244 starts
+    # each for these eight centres. The combined plan also covers other years.
+    recovery = manifest.get("tigge_priority_2026_recovery", {})
+    pending = set(recovery.get("missing_cycles", [])).intersection(
+        f"tigge-{centre}:{cycle_id(start + timedelta(hours=h))}"
+        for h in range(0, hours, 12)
+        for centre in ("dwd", "eccc", "ecmwf", "jma", "kma", "mf", "ncep", "ukmo")
+    )
+    return {
+        "recent_coverage_days": CLIENT_COVERAGE_DAYS,
+        "missing_cycles": sorted(missing - published),
+        "planned_backfill_cycles": sorted(pending - published),
+    }
+
+
 def publish_client_manifests(root: Path, manifest: dict[str, Any]) -> None:
     """Publish small mode-specific manifests for the static browser client.
 
@@ -714,6 +787,7 @@ def publish_client_manifests(root: Path, manifest: dict[str, Any]) -> None:
         "archive": manifest.get("archive", []),
         "tigge_archive": manifest.get("tigge_archive", []),
         "client_manifest": "archive",
+        **client_cycle_coverage(manifest),
     }
     for key in ("archive_horizons_hours", "tigge_archive_horizons_hours"):
         if key in manifest:

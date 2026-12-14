@@ -1,0 +1,6 @@
+lps-tracker[tigge] @ https://github.com/kieranmrhunt/lps-tracker/archive/df172f4ca8df560c15e8200a22782c221afb9c25.zip
+pyarrow
+requests
+shapely>=2
+scikit-learn
+fsspec

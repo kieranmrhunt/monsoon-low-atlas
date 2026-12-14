@@ -34,10 +34,10 @@ ATLAS_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = ATLAS_ROOT.parent
 DEFAULT_DATA = (
     WORKSPACE_ROOT
-    / "lps-v5.3-continuity-framework/production/v5.6/public-release"
-    / "lps_v5.6-era5-1940-2025-core.parquet"
+    / "extension-202609-monthly/catalogue/candidate-release"
+    / "lps_v5.6-era5-1940-202609-core.parquet"
 )
-DEFAULT_CORE = ATLAS_ROOT / "assets/atlas-core.6c7262721551.json.gz"
+DEFAULT_CORE = ATLAS_ROOT / "assets" / json.loads((ATLAS_ROOT / "assets/atlas-build-manifest.json").read_text())["core"]
 DEFAULT_OUTPUT = ATLAS_ROOT / "figures/lps-v5.6-track-diagnostics.png"
 
 PAPER = "#fffaf0"
@@ -79,7 +79,8 @@ def configure_style(font_path: Path | None) -> None:
             "font.family": family,
             "font.size": 10.5,
             "axes.titlesize": 13.5,
-            "axes.titleweight": 500,
+            "axes.titleweight": "normal",
+            "axes.titlecolor": "black",
             "axes.labelsize": 10.5,
             "axes.labelcolor": INK,
             "axes.edgecolor": GRID,
@@ -261,7 +262,7 @@ def build_figure(frame: pd.DataFrame, summary: pd.DataFrame, geography: dict) ->
         ax.bar(np.arange(12), counts, width=0.74, bottom=bottom, color=colour, label=label, linewidth=0)
         bottom += counts
     ax.set_xticks(np.arange(12), MONTH_LABELS, rotation=35, ha="right")
-    ax.set(xlabel="Genesis month", ylabel="Systems")
+    ax.set(xlabel="Month of genesis", ylabel="Systems")
     ax.set_title("(b) Seasonality and peak class", loc="left")
     ax.legend(ncol=3, loc="upper left", handlelength=1.1, columnspacing=1.1)
     style_axis(ax, "y")

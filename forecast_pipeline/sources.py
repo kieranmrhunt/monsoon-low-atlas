@@ -2733,6 +2733,15 @@ class TiggeEcmwfHybridAdapter(BaseAdapter):
         return adapter.build(requested, steps, member_limit=member_limit)
 
 
+# NOMADS uses mem000 through mem030. Its indexes label member zero P-ENS=0.
+# Keep the same numeric suffix in the source, cache and published track IDs.
+AIGEFS_MEMBERS = tuple(f"p{number:02d}" for number in range(31))
+
+
+class AigefsIdentityError(ValueError):
+    """A response belongs to another cycle or member and must not enter the cache."""
+
+
 class NcepAdapter(BaseAdapter):
     LIVE_GFS_ROOT = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
     LIVE_GEFS_ROOT = "https://noaa-gefs-pds.s3.amazonaws.com"
@@ -2783,7 +2792,7 @@ class NcepAdapter(BaseAdapter):
             if model == "aigfs":
                 folder = f"{model}.{date}/{hour}/model/atmos/grib2"
             else:
-                if not re.fullmatch(r"p\d{2}", member):
+                if member not in AIGEFS_MEMBERS:
                     raise ValueError(f"Invalid AIGEFS member {member!r}")
                 folder = (
                     f"{model}.{date}/{hour}/mem{int(member[1:]):03d}/"
@@ -2827,7 +2836,7 @@ class NcepAdapter(BaseAdapter):
 
     def cycle_complete(self, cycle: datetime, horizon: int) -> bool:
         if self.definition.id in {"aigfs", "aigefs"}:
-            member = "det" if self.definition.id == "aigfs" else "p01"
+            member = "det" if self.definition.id == "aigfs" else AIGEFS_MEMBERS[0]
             index_urls = [
                 self._urls(cycle, horizon, member, field_group)[1]
                 for field_group in ("pres", "sfc")
@@ -2860,7 +2869,7 @@ class NcepAdapter(BaseAdapter):
         if self.definition.id == "gefs-control":
             return ["c00"]
         if self.definition.id == "aigefs":
-            values = [f"p{number:02d}" for number in range(1, 32)]
+            values = list(AIGEFS_MEMBERS)
             return values[: max(1, member_limit)] if member_limit is not None else values
         perturbed_members = 30 if cycle.replace(tzinfo=None) >= self.GEFS_V12_START else 20
         values = ["c00"] + [f"p{number:02d}" for number in range(1, perturbed_members + 1)]
@@ -2901,6 +2910,18 @@ class NcepAdapter(BaseAdapter):
         cumulative_flags: list[bool | None] = []
         missing_steps: list[int] = []
         errors: list[str] = []
+
+        def decode(url: str, record: IndexRecord) -> GridField:
+            field = decode_grib_message(_fetch_record(self.client, url, record))
+            if self.definition.id == "aigefs" and (
+                not record.description.startswith(f"d={cycle:%Y%m%d%H}:")
+                or field.member != str(int(member[1:]))
+            ):
+                raise AigefsIdentityError(
+                    f"AIGEFS {cycle:%Y%m%d%H} {member} got inventory {record.description!r} "
+                    f"and GRIB member {field.member!r}"
+                )
+            return field
 
         def append_missing_frame(frame_index: int, step: int, detail: str) -> None:
             """Roll back a partly read frame and retain it for bounded repair."""
@@ -2958,9 +2979,7 @@ class NcepAdapter(BaseAdapter):
                             if token in record.description
                         ]
                         if matches:
-                            return decode_grib_message(
-                                _fetch_record(self.client, source_url, matches[0])
-                            )
+                            return decode(source_url, matches[0])
                     raise DownloadError(f"NCEP inventory lacks {token}")
 
                 msl = to_mslp_hpa(
@@ -2987,16 +3006,18 @@ class NcepAdapter(BaseAdapter):
                     None,
                 )
                 if precip_source is None:
+                    if self.definition.id == "aigefs" and step:
+                        raise DownloadError("AIGEFS inventory lacks interval precipitation")
                     precip = np.zeros((GRID_LATS.size, GRID_LONS.size), dtype=np.float32)
                     cumulative = True
                 else:
-                    precip_field = decode_grib_message(
-                        _fetch_record(self.client, precip_source[0], precip_source[1])
-                    )
+                    precip_field = decode(*precip_source)
                     precip = to_precip_mm(precip_field)
                     cumulative = _precip_is_cumulative(precip_field.step_range, int(step))
                 precipitation.append(precip)
                 cumulative_flags.append(cumulative)
+            except AigefsIdentityError:
+                raise
             except Exception as error:
                 append_missing_frame(frame_index, int(step), f"unreadable frame: {error}")
 

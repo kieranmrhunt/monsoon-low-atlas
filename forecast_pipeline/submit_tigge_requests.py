@@ -241,20 +241,16 @@ def _public_cycles(public_root: Path) -> set[tuple[str, str]]:
     }
 
 
-def _successful_recovery_cycles(run_root: Path) -> set[tuple[str, str]]:
-    inventory = _load_json(run_root / "ecds-recovery.json", {})
-    return {
-        (str(item.get("model", "")), str(item.get("cycle", "")))
-        for item in inventory.get("records", [])
+def _recovery_status(run_root: Path) -> tuple[set[tuple[str, str]], set[str], set[str]]:
+    records = _load_json(run_root / "ecds-recovery.json", {}).get("records", [])
+    recovered = {
+        (str(item["model"]), str(item["cycle"])) for item in records
         if item.get("model") and item.get("cycle")
-        and not item.get("result_expired")
+        and not item.get("result_expired") and not item.get("pair_invalid")
     }
-
-
-def _expired_recovery_jobs(run_root: Path) -> set[str]:
-    inventory = _load_json(run_root / "ecds-recovery.json", {})
-    return {str(item["job_id"]) for item in inventory.get("records", [])
-            if item.get("job_id") and item.get("result_expired")}
+    expired = {str(item["job_id"]) for item in records if item.get("job_id") and item.get("result_expired")}
+    invalid = {str(item["job_id"]) for item in records if item.get("job_id") and item.get("pair_invalid")}
+    return recovered, expired, invalid
 
 
 def _raw_cache_exists(run_root: Path, key: tuple[str, str]) -> bool:
@@ -294,6 +290,26 @@ def _steps(item: dict[str, Any]) -> list[int]:
             f"planned {expected}, constructed {len(values)}"
         )
     return values
+
+
+def _pair_for_trial(
+    item: dict, candidates: list[dict], plan: dict, state: dict, latest: dict,
+) -> dict | None:
+    """Allow one explicit same-day trial. Any retry goes through the single-cycle path."""
+    trial = plan.get("pair_trial")
+    model, cycle = item["model"], item["cycle"]
+    if (trial != {"model": model, "date": cycle[:8]}
+            or trial in state.get("pair_trials", [])
+            or cycle[-2:] not in ("00", "12")
+            or (model, cycle) in latest):
+        return None
+    other = cycle[:8] + ("12" if cycle.endswith("00") else "00")
+    if (model, other) in latest:
+        return None
+    for peer in candidates:
+        if peer["model"] == model and peer["cycle"] == other and _steps(peer) == _steps(item):
+            return peer
+    return None
 
 
 def pump(
@@ -353,8 +369,8 @@ def pump(
     active_cycles = _active_remote_cycles(active_jobs, state)
 
     public = _public_cycles(public_root)
-    recovered = _successful_recovery_cycles(run_root)
-    expired_jobs = _expired_recovery_jobs(run_root)
+    recovered, expired_jobs, invalid_pairs = _recovery_status(run_root)
+    retry_jobs = expired_jobs | invalid_pairs
     latest = _latest_attempts(state)
     attempt_counts: dict[tuple[str, str], int] = {}
     for attempt in state.get("attempts", []):
@@ -362,7 +378,7 @@ def pump(
         # Capacity rejections never reached processing and must not exhaust a
         # model cycle's retry allowance.
         if (all(key) and attempt.get("failure_kind") != "queue_limit"
-                and str(attempt.get("job_id", "")) not in expired_jobs):
+                and str(attempt.get("job_id", "")) not in retry_jobs):
             attempt_counts[key] = attempt_counts.get(key, 0) + 1
 
     retry_after = timedelta(hours=retry_after_hours)
@@ -383,7 +399,7 @@ def pump(
     # Explicit case studies come before the rolling backlog, independently of
     # its saved cursor. Stable sorting leaves ordinary backlog order untouched.
     ordered.sort(key=lambda pair: (
-        str(latest.get((str(pair[1]["model"]), str(pair[1]["cycle"])), {}).get("job_id", "")) not in expired_jobs,
+        str(latest.get((str(pair[1]["model"]), str(pair[1]["cycle"])), {}).get("job_id", "")) not in retry_jobs,
         pair[1].get("priority_rank", float("inf")),
     ))
     for plan_index, item in ordered:
@@ -407,8 +423,8 @@ def pump(
         if previous:
             status = str(previous.get("status", "")).lower()
             submitted = _parse_time(previous.get("submitted_utc"))
-            expired = str(previous.get("job_id", "")) in expired_jobs
-            if status == "successful" and not expired:
+            retryable = str(previous.get("job_id", "")) in retry_jobs
+            if status == "successful" and not retryable:
                 skipped["remote_success"] += 1
                 continue
             if status in {"unknown", "unconfirmed"} and (not submitted or now - submitted < retry_after):
@@ -420,7 +436,7 @@ def pump(
                 if now < finished + delay:
                     skipped["failure_cooldown"] += 1
                     continue
-            if status not in TERMINAL_FAILURES and not expired and submitted and now - submitted < retry_after:
+            if status not in TERMINAL_FAILURES and not retryable and submitted and now - submitted < retry_after:
                 skipped["recent_submission"] += 1
                 continue
         if attempt_counts.get(key, 0) >= max_attempts_per_cycle:
@@ -447,6 +463,7 @@ def pump(
     if max_submissions is not None:
         available_slots = min(available_slots, max(0, max_submissions))
     selected = candidates[:available_slots]
+    peer = _pair_for_trial(selected[0], candidates, plan, state, latest) if sequential and selected else None
     submitted: list[dict[str, Any]] = []
     submission_errors: list[dict[str, str]] = []
     queue_full = len(queued_jobs) >= capacity or backoff_active
@@ -456,6 +473,9 @@ def pump(
             model, cycle = str(item["model"]), str(item["cycle"])
             adapter = TiggeAdapter(model, workers=1)
             request = adapter.ecds_request(parse_cycle(cycle), _steps(item))
+            if peer:
+                request["time"] = ["00:00:00", "12:00:00"]
+                state.setdefault("pair_trials", []).append(plan["pair_trial"])
             try:
                 remote = client.submit(TiggeAdapter.DATASET, request)
             except Exception as error:
@@ -477,7 +497,11 @@ def pump(
                 "first_step_hours": int(item.get("first_step_hours", 0)),
                 "priority_cases": item.get("priority_cases", []),
             }
-            state.setdefault("attempts", []).append(record)
+            records = [record]
+            if peer:
+                record["pair_cycles"] = sorted([cycle, peer["cycle"]])
+                records.append({**record, "cycle": peer["cycle"], "priority_cases": peer.get("priority_cases", [])})
+            state.setdefault("attempts", []).extend(records)
             submitted.append(record)
             # A crash or failed status read must not lose the ID of a request
             # already handed to ECDS. Record it before another network call.
@@ -507,6 +531,8 @@ def pump(
                     _queue_backoff(state, now)
                 break
             finally:
+                if peer:
+                    records[1].update({k: v for k, v in record.items() if k not in {"cycle", "priority_cases"}})
                 atomic_write_json(state_path, state)
             if "priority_rank" not in item:
                 next_cursor = (int(item["_plan_index"]) + 1) % len(cycles)
@@ -532,6 +558,7 @@ def pump(
         "available_slots": available_slots,
         "eligible_cycles": len(candidates),
         "expired_results": len(expired_jobs),
+        "invalid_pair_jobs": len(invalid_pairs),
         "eligible_priority_cycles": sum("priority_rank" in item for item in candidates),
         "next_priority_cycles": [
             {**{key: item[key] for key in ("model", "cycle", "priority_rank")},
@@ -539,6 +566,7 @@ def pump(
             for item in candidates if "priority_rank" in item
         ][:20],
         "selected_for_submission": len(selected),
+        "paired_cycles": sorted([selected[0]["cycle"], peer["cycle"]]) if peer else [],
         "submitted": sum(a["status"] in ACTIVE_STATUSES | {"successful"} for a in submitted),
         "submission_attempts": len(submitted),
         "rejected_submissions": sum(a["status"] == "rejected" for a in submitted),

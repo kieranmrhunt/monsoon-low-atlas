@@ -540,7 +540,19 @@
 .mla-forecast-model-choice em { color: var(--mla-muted); font-size: 9px; font-style: normal; letter-spacing: .02em; text-transform: uppercase; }
 .mla-forecast-options { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 9px; align-items: end; margin-top: 10px; }
 .mla-forecast-archive-controls { display: grid; grid-template-columns: minmax(230px, 1.5fr) minmax(150px, .65fr) minmax(125px, .45fr) minmax(155px, .7fr) minmax(190px, .9fr); gap: 9px; margin-bottom: 12px; padding: 12px; border: 1px solid var(--mla-line); border-radius: 10px; background: var(--mla-card); }
-#mlaForecastArchiveMembersLabel { grid-column: 1 / -1; justify-self: start; }
+.mla-archive-filters { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto auto; align-items: end; gap: 9px; }
+.mla-archive-filters .mla-select { min-width: 0; }
+#mlaForecastArchiveCompare { min-height: 40px; }
+#mlaForecastArchiveMembersLabel { justify-self: start; min-height: 40px; }
+.mla-archive-filter-info, #mlaForecastArchiveModelTags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-width: 0; }
+.mla-archive-filter-info { grid-column: 1 / -1; color: var(--mla-muted); font-size: 12px; gap: 8px; }
+#mlaForecastArchiveModelTags:empty, [data-forecast-members]:empty { display: none; }
+[data-forecast-members] { color: var(--mla-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+#mlaPanelForecast .is-partial, .mla-forecast-calendar-day b { color: var(--mla-flag); font-weight: 600; }
+.mla-forecast-coverage-models { margin-top: 7px; }
+.mla-forecast-coverage-model { flex-wrap: wrap; border-radius: 6px; }
+.mla-forecast-run-key span { flex-wrap: wrap; }
+.mla-forecast-matrix-cell:has(.mla-archive-members) { aspect-ratio: auto; min-height: 77px; }
 .mla-forecast-archive-calendar { grid-column: 1 / -1; display: grid; gap: 8px; margin-top: 3px; padding-top: 10px; border-top: 1px solid var(--mla-line); }
 .mla-forecast-calendar-head { display: grid; grid-template-columns: auto minmax(170px, 280px) auto minmax(0, 1fr); gap: 7px; align-items: end; }
 .mla-forecast-calendar-head .mla-field { min-width: 0; }
@@ -552,6 +564,11 @@
 .mla-forecast-calendar-day:hover { border-color: var(--mla-indigo); }
 .mla-forecast-calendar-day[aria-pressed="true"] { border-color: var(--mla-indigo-deep); box-shadow: inset 0 0 0 1px var(--mla-indigo-deep); background: color-mix(in srgb, var(--mla-indigo) 7%, var(--mla-card)); }
 .mla-forecast-calendar-day:disabled { border-color: transparent; background: transparent; color: var(--mla-faint); cursor: default; }
+.mla-forecast-calendar-day { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; }
+.mla-forecast-calendar-day small { text-align: right; color: var(--mla-muted); font-size: 11px; }
+.mla-forecast-calendar-day b { display: block; }
+.mla-forecast-calendar-day:disabled small { visibility: hidden; }
+.mla-forecast-calendar-day .mla-forecast-calendar-models { grid-column: 1 / -1; align-self: end; }
 .mla-forecast-calendar-day > strong { font-size: 12px; font-weight: 550; text-align: left; }
 .mla-forecast-calendar-models { display: flex; gap: 2px; min-height: 5px; overflow: hidden; }
 .mla-forecast-calendar-models i { flex: 1 1 4px; min-width: 3px; max-width: 13px; height: 5px; border-radius: 999px; background: var(--calendar-model-colour); }
@@ -573,7 +590,7 @@
 .mla-forecast-analysis-choice { display: grid; gap: 5px; }
 .mla-forecast-analysis-tiles { display: flex; gap: 7px; flex-wrap: wrap; }
 .mla-forecast-era5-tile { position: relative; display: grid; place-content: center; gap: 2px; width: 78px; min-height: 62px; padding: 7px; border: 1px solid var(--mla-line-strong); border-radius: 9px; background: var(--mla-card); color: var(--mla-ink); font: inherit; text-align: center; cursor: pointer; }
-.mla-forecast-era5-tile strong { font-size: 17px; font-weight: 550; }
+.mla-forecast-era5-tile strong { font-size: 14px; font-weight: 550; }
 .mla-forecast-era5-tile small { color: var(--mla-muted); font-size: 11px; }
 .mla-forecast-era5-tile:disabled { opacity: .45; cursor: not-allowed; }
 .mla-forecast-era5-tile[aria-pressed="true"] { border-color: var(--analysis-colour, var(--mla-ink)); background: color-mix(in srgb, var(--analysis-colour, var(--mla-ink)) 9%, var(--mla-card)); box-shadow: inset 0 0 0 1px var(--analysis-colour, var(--mla-ink)); }
@@ -596,6 +613,7 @@
 .mla-forecast-matrix-cell small { display: block; }
 .mla-forecast-matrix-cell strong { font-size: 13px; font-weight: 550; font-variant-numeric: tabular-nums; }
 .mla-forecast-matrix-cell small { color: var(--mla-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.mla-forecast-matrix-cell[aria-pressed="true"]::after { top: -6px; right: -4px; display: grid; place-items: center; width: 15px; height: 15px; line-height: 1; color: var(--mla-card); border-radius: 50%; background: var(--mla-ink); }
 .mla-forecast-matrix-cell.is-loading { opacity: .62; cursor: progress; }
 .mla-forecast-matrix-no-match { margin: 0; padding: 12px; border: 1px solid var(--mla-line); border-radius: 9px; background: var(--mla-well); color: var(--mla-muted); }
 .mla-forecast-map-stack { position: relative; height: min(62vh, 690px); min-height: 480px; overflow: hidden; background: var(--mla-sea); }
@@ -652,6 +670,11 @@
 .mla-forecast-verification canvas { display: block; width: 100%; height: 320px; cursor: crosshair; touch-action: none; }
 .mla-forecast-verification .mla-chart-readout { min-height: 1.2em; margin: 5px 0 0; color: var(--mla-muted); font-size: 11px; }
 
+@media (max-width: 1000px) {
+	.mla-forecast-archive-controls { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+	.mla-archive-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; }
+	#mlaForecastArchiveMembersLabel { grid-column: 1 / -1; min-height: 26px; }
+}
 @media (max-width: 1180px) {
 	.mla-filter-primary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.mla-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -668,6 +691,11 @@
 }
 
 @media (max-width: 760px) {
+	.mla-archive-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+	#mlaForecastArchiveMembersLabel { grid-column: auto; align-self: center; }
+	.mla-forecast-calendar-day small span { display: none; }
+	.mla-forecast-calendar-day b::before { content: "! "; }
+	.mla-forecast-calendar-head p::after { content: " ! shows missing starts."; }
 	.mla-wrap { width: min(100% - 20px, 1540px); }
 	.mla-mast-row { display: block; }
 	.mla-header-actions { justify-content: flex-start; margin-top: 12px; }
@@ -727,6 +755,9 @@
 }
 
 @media (max-width: 460px) {
+	.mla-archive-filters { grid-template-columns: minmax(0, 1fr); }
+	.mla-forecast-calendar-day small { font-size: 10px; }
+	.mla-forecast-calendar-day { min-width: 0; grid-template-columns: minmax(0, 1fr) auto; }
 	.mla-percentile-grid { grid-template-columns: 1fr; }
 	.mla-fact-grid,
 	.mla-stat-grid { grid-template-columns: 1fr; }

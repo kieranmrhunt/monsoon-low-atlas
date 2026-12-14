@@ -398,6 +398,9 @@ def mean_state_rainfall(
     state_series: list[dict[int, np.ndarray]],
 ) -> tuple[list[int], int]:
     dates = sorted(set(group["time"].dt.date))
+    # A partial IMD record would bias the mean for a track spanning New Year.
+    if any(not any(day.year in series for series in state_series) for day in dates):
+        return [-1] * len(state_series), 0
     means: list[int] = []
     for yearly in state_series:
         values = []
@@ -975,12 +978,13 @@ def main() -> None:
     if pd.Timestamp(coverage_start) > data["time"].min() or pd.Timestamp(coverage_end) < data["time"].max():
         raise ValueError("Release analysis period does not contain every retained position")
     if version_tag == "v5.6":
-        if int(expected.get("source_calendar_months_audited", 0)) != 1032:
-            raise ValueError("v5.6 release manifest does not audit all 1,032 source months")
+        months = pd.date_range(coverage_start, coverage_end, freq="MS")
+        if int(expected.get("source_calendar_months_audited", 0)) != len(months):
+            raise ValueError("v5.6 source audit does not span the analysis period")
         if release.get("source_coverage", {}).get("status") != "pass":
             raise ValueError("v5.6 source-coverage audit does not pass")
     built_utc = datetime.now(timezone.utc).isoformat()
-    release_stem = f"lps-{version_tag}-era5-1940-2025-core"
+    release_stem = args.release_manifest.name.removesuffix(".release-manifest.json")
     crosswalk: list[dict | None] = []
     matched_sids: set[str] = set()
     for row in tracks:
@@ -1025,7 +1029,9 @@ def main() -> None:
                 or release["publication"].get("prepared_on")
                 or built_utc
             ),
-            "default_complete_end_year": 2025,
+            "default_complete_end_year": int(pd.Timestamp(coverage_end).year) - int(not pd.Timestamp(coverage_end).is_year_end),
+            "provisional": bool(metadata.get("provisional")),
+            "doi": metadata.get("doi"),
             "core_catalogue_sha256": source_sha,
             "release_manifest_sha256": sha256(args.release_manifest),
             "metadata_sha256": sha256(args.metadata),

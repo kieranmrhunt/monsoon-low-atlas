@@ -6,12 +6,18 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
 import shutil
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from .archive import AtlasVerifier, archive_manifest_entry
 from .forecast_core import (
+    ARCHIVE_CLIENT_MANIFEST,
+    LATEST_CLIENT_MANIFEST,
+    compact_track_payload,
     atomic_write_json,
     atomic_write_json_gz,
     iso_z,
@@ -23,6 +29,44 @@ from .forecast_core import (
 from .update import read_manifest, replace_archive_entry
 from .sources import MODEL_DEFINITIONS
 from .tigge_inputs import preserve_staging
+
+
+def staging_parent(target: Path) -> Path:
+    """Prefer private runtime storage on the publication filesystem."""
+    target = target.resolve()
+    runtime = os.environ.get("LPS_FORECAST_RUNTIME_ROOT")
+    if runtime:
+        root = Path(runtime).resolve()
+        if (not root.is_relative_to(target) and root.is_dir()
+                and root.stat().st_dev == target.stat().st_dev and os.access(root, os.W_OK | os.X_OK)):
+            return root
+    return target.parent
+
+
+def publish_staged(target: Path, staging: Path, files: list[str]) -> None:
+    """Install validated cycles and indexes. Restore replaced files on failure."""
+    previous = staging.parent / "previous"
+    installed = []
+    for directory in {(target / name).parent for name in files}:
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(directory.stat().st_mode | 0o055)
+    for name in files:
+        path = target / name
+        if path.exists():
+            backup = previous / name
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            os.link(path, backup)
+    try:
+        for name in files:
+            os.replace(staging / name, target / name)
+            installed.append(name)
+    except BaseException:
+        for name in reversed(installed):
+            if (previous / name).exists():
+                os.replace(previous / name, target / name)
+            else:
+                (target / name).unlink()
+        raise
 
 
 def parse_args() -> argparse.Namespace:
@@ -92,7 +136,12 @@ def main() -> None:
             f"Another archive publisher is active; retained {len(sources)} validated staging source(s)"
         )
         return
-    with lock:
+    with lock, TemporaryDirectory(prefix=".mla-merge-", dir=staging_parent(args.target)) as private:
+        # The JSON writers make their output directories readable. Keep a
+        # separate mode-0700 parent outside the public archive.
+        staging = Path(private) / "new"
+        staged: dict[tuple[str, str], tuple[str, str]] = {}
+        indexes = [LATEST_CLIENT_MANIFEST, ARCHIVE_CLIENT_MANIFEST, target_path.name]
         if target_path.exists():
             manifest = read_manifest(target_path)
         else:
@@ -107,9 +156,16 @@ def main() -> None:
             for item in manifest.get(collection_key, [])
         }
         merged: list[str] = []
+        verifier = None
+        active_end = manifest.get("catalogue_verification", {}).get("coverage_end", "")
         for source_root, source_manifest in zip(sources, source_manifests, strict=True):
             for entry in source_manifest.get(collection_key, []):
                 relative = str(entry["url"])
+                tracks_relative = str(entry.get("tracks_url") or relative)
+                for name in (relative, tracks_relative):
+                    path = Path(name)
+                    if not path.parts or path.is_absolute() or ".." in path.parts or str(path) in indexes:
+                        raise ValueError(f"Invalid archive path {name}")
                 with gzip.open(source_root / relative, "rt", encoding="utf-8") as stream:
                     payload = json.load(stream)
                 if payload.get("schema") != "mla-forecast-archive-cycle-v1":
@@ -122,19 +178,29 @@ def main() -> None:
                     raise ValueError(f"{source_root / relative} does not certify its complete valid-time axis")
                 entry_key = (str(entry.get("model", "")), str(entry.get("cycle", "")))
                 existing = existing_entries.get(entry_key)
-                target_exists = bool(
+                target_exists = entry_key in staged or bool(
                     existing
                     and (args.target / str(existing.get("url", ""))).exists()
                 )
                 if archive_entry_improves(existing, entry, target_exists):
-                    atomic_write_json_gz(args.target / relative, payload)
-                    tracks_relative = str(entry.get("tracks_url", ""))
-                    if tracks_relative and tracks_relative != relative:
-                        with gzip.open(source_root / tracks_relative, "rt", encoding="utf-8") as stream:
-                            tracks_payload = json.load(stream)
-                        if tracks_payload.get("payload_variant") != "tracks":
-                            raise ValueError(f"{source_root / tracks_relative} is not a track sidecar")
-                        atomic_write_json_gz(args.target / tracks_relative, tracks_payload)
+                    # A job may have started before a new ERA5 catalogue was deployed.
+                    verification = payload.get("verification", {})
+                    if (verification.get("status") == "pending_catalogue_extension"
+                            and entry["valid_end_utc"] <= active_end):
+                        if verifier is None:
+                            assets = Path(__file__).resolve().parents[1] / "assets"
+                            build = json.loads((assets / "atlas-build-manifest.json").read_text())
+                            verifier = AtlasVerifier(assets / build["core"])
+                        if verifier.coverage_end < active_end:
+                            raise RuntimeError("Local ERA5 catalogue predates the public archive")
+                        payload["verification"] = verifier.verification(payload)
+                        if payload["verification"]["status"] == "pending_catalogue_extension":
+                            raise ValueError(f"Lead axis differs from the index for {relative}")
+                        entry = archive_manifest_entry(payload, relative, tracks_relative)
+                    atomic_write_json_gz(staging / relative, payload)
+                    if tracks_relative != relative:
+                        atomic_write_json_gz(staging / tracks_relative, compact_track_payload(payload))
+                    staged[entry_key] = (relative, tracks_relative)
                     manifest[collection_key] = replace_archive_entry(
                         manifest.setdefault(collection_key, []), entry
                     )
@@ -145,6 +211,8 @@ def main() -> None:
             "schema", "schedule", "weather_archive_policy", "forecast_horizon_policy",
             "catalogue_verification", "source_notes",
         ):
+            if key == "catalogue_verification" and source_manifests[0].get(key, {}).get("coverage_end", "") < active_end:
+                continue
             if key in source_manifests[0]:
                 manifest[key] = source_manifests[0][key]
         # A long-running old backfill must not remove newly enabled model
@@ -212,8 +280,10 @@ def main() -> None:
                 "missing_cycles": missing,
                 "merged_utc": manifest["generated_utc"],
             }
-        atomic_write_json(target_path, manifest)
-        publish_client_manifests(args.target, manifest)
+        atomic_write_json(staging / target_path.name, manifest)
+        publish_client_manifests(staging, manifest)
+        files = list(dict.fromkeys(name for pair in staged.values() for name in pair))
+        publish_staged(args.target, staging, files + indexes)
     print(f"Merged {len(set(merged))} archive cases into {target_path}")
     if args.cleanup and complete and args.run_root:
         resolved = args.run_root.resolve()

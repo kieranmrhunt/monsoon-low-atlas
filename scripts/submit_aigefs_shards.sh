@@ -46,7 +46,7 @@ INDEX=0
 IFS=',' read -ra CYCLE_VALUES <<< "$CYCLES"
 for CYCLE in "${CYCLE_VALUES[@]}"; do
   [[ "$CYCLE" =~ ^[0-9]{10}$ ]]
-  for NUMBER in $(seq -w 1 31); do
+  for NUMBER in $(seq -w 0 30); do
     INDEX=$((INDEX + 1))
     printf '%d\t%s\tp%s\n' "$INDEX" "$CYCLE" "$NUMBER" >> "$JOBS"
   done

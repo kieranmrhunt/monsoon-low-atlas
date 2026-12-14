@@ -25,6 +25,7 @@ from .forecast_core import ManifestLock
 RECEIPT_FIELDS = (
     "job_id", "created_utc", "finished_utc", "result_available_utc",
     "checksum", "checksum_algorithm", "checksum_etag", "checksum_parts", "size",
+    "pair_cycles", "pair_checksum", "pair_checksum_algorithm", "pair_size",
 )
 REQUEST_FIELDS = (
     "class", "date", "expver", "grid", "area", "levtype", "origin", "param",

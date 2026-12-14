@@ -1993,6 +1993,90 @@
       "score": 84.9,
       "sid": "2024356N14084"
     },
+    "12567": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "medium",
+      "margin": null,
+      "median_km": 129.1,
+      "overlap": 7,
+      "overlap_hours": 18.0,
+      "p90_km": 170.8,
+      "score": 178.9,
+      "sid": "2025144N17073"
+    },
+    "12575": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "high",
+      "margin": null,
+      "median_km": 82.8,
+      "overlap": 11,
+      "overlap_hours": 30.0,
+      "p90_km": 119.7,
+      "score": 108.2,
+      "sid": "2025149N21088"
+    },
+    "12616": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "high",
+      "margin": null,
+      "median_km": 54.6,
+      "overlap": 6,
+      "overlap_hours": 15.0,
+      "p90_km": 76.7,
+      "score": 73.2,
+      "sid": "2025196N27075"
+    },
+    "12620": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "high",
+      "margin": 38.0,
+      "median_km": 39.1,
+      "overlap": 23,
+      "overlap_hours": 66.0,
+      "p90_km": 62.7,
+      "score": 24.7,
+      "sid": "2025198N25082"
+    },
+    "12630": {
+      "catalogue_part_count": 2,
+      "catalogue_part_index": 1,
+      "confidence": "high",
+      "margin": null,
+      "median_km": 83.0,
+      "overlap": 15,
+      "overlap_hours": 42.0,
+      "p90_km": 139.9,
+      "score": 108.9,
+      "sid": "2025206N21090"
+    },
+    "12633": {
+      "catalogue_part_count": 2,
+      "catalogue_part_index": 2,
+      "confidence": "high",
+      "margin": null,
+      "median_km": 51.1,
+      "overlap": 12,
+      "overlap_hours": 33.0,
+      "p90_km": 148.8,
+      "score": 85.0,
+      "sid": "2025206N21090"
+    },
+    "12644": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "high",
+      "margin": null,
+      "median_km": 35.7,
+      "overlap": 5,
+      "overlap_hours": 12.0,
+      "p90_km": 63.0,
+      "score": 51.1,
+      "sid": "2025231N19085"
+    },
     "12670": {
       "catalogue_part_count": 1,
       "catalogue_part_index": 1,
@@ -2001,57 +2085,81 @@
       "median_km": 40.6,
       "overlap": 7,
       "overlap_hours": 18.0,
-      "p90_km": 85.5,
-      "score": 60.6,
+      "p90_km": 86.9,
+      "score": 61.1,
       "sid": "2025240N15117"
+    },
+    "12671": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "high",
+      "margin": null,
+      "median_km": 43.4,
+      "overlap": 33,
+      "overlap_hours": 96.0,
+      "p90_km": 103.6,
+      "score": 26.8,
+      "sid": "2025250N25073"
+    },
+    "12679": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "low",
+      "margin": null,
+      "median_km": 219.8,
+      "overlap": 13,
+      "overlap_hours": 36.0,
+      "p90_km": 241.9,
+      "score": 284.7,
+      "sid": "2025270N19086"
     },
     "12685": {
       "catalogue_part_count": 1,
       "catalogue_part_index": 1,
       "confidence": "high",
       "margin": null,
-      "median_km": 45.7,
-      "overlap": 11,
-      "overlap_hours": 30.0,
-      "p90_km": 70.2,
-      "score": 53.8,
-      "sid": "2025274N16087"
+      "median_km": 21.5,
+      "overlap": 21,
+      "overlap_hours": 60.0,
+      "p90_km": 51.1,
+      "score": 6.4,
+      "sid": "2025274N15087"
     },
     "12696": {
       "catalogue_part_count": 1,
       "catalogue_part_index": 1,
       "confidence": "high",
       "margin": null,
-      "median_km": 26.4,
-      "overlap": 21,
-      "overlap_hours": 60.0,
-      "p90_km": 48.9,
-      "score": 10.5,
-      "sid": "2025300N11086"
+      "median_km": 30.0,
+      "overlap": 41,
+      "overlap_hours": 120.0,
+      "p90_km": 127.4,
+      "score": 14.6,
+      "sid": "2025298N11089"
     },
     "12714": {
       "catalogue_part_count": 1,
       "catalogue_part_index": 1,
-      "confidence": "low",
-      "margin": 2.4,
-      "median_km": 120.8,
-      "overlap": 29,
-      "overlap_hours": 84.0,
-      "p90_km": 161.9,
-      "score": 131.3,
-      "sid": "2025329N05100"
+      "confidence": "high",
+      "margin": null,
+      "median_km": 86.0,
+      "overlap": 32,
+      "overlap_hours": 93.0,
+      "p90_km": 113.6,
+      "score": 74.6,
+      "sid": "2025329N04100"
     },
     "12719": {
       "catalogue_part_count": 1,
       "catalogue_part_index": 1,
       "confidence": "high",
       "margin": null,
-      "median_km": 54.3,
-      "overlap": 45,
-      "overlap_hours": 132.0,
-      "p90_km": 81.4,
-      "score": 22.8,
-      "sid": "2025331N07081"
+      "median_km": 49.4,
+      "overlap": 51,
+      "overlap_hours": 150.0,
+      "p90_km": 82.9,
+      "score": 18.4,
+      "sid": "2025331N06082"
     },
     "1277": {
       "catalogue_part_count": 2,
@@ -2076,6 +2184,18 @@
       "p90_km": 88.5,
       "score": 83.7,
       "sid": "1947239N19089"
+    },
+    "12819": {
+      "catalogue_part_count": 1,
+      "catalogue_part_index": 1,
+      "confidence": "high",
+      "margin": null,
+      "median_km": 33.6,
+      "overlap": 11,
+      "overlap_hours": 30.0,
+      "p90_km": 51.2,
+      "score": 35.1,
+      "sid": "2026266N18085"
     },
     "1282": {
       "catalogue_part_count": 2,
@@ -8538,11 +8658,11 @@
       "catalogue_part_index": 1,
       "confidence": "high",
       "margin": null,
-      "median_km": 101.3,
+      "median_km": 95.0,
       "overlap": 41,
       "overlap_hours": 132.0,
       "p90_km": 133.1,
-      "score": 87.9,
+      "score": 81.6,
       "sid": "2004332N02072"
     },
     "9642": {
@@ -8974,13 +9094,13 @@
     "positions": "Observed LPS detector fixes only, grouped by the public track_id event identifier; interpolated positions are excluded."
   },
   "qa": {
-    "catalogue_parent_events": 2115,
-    "high_confidence": 439,
-    "ibtracs_storms_considered": 3872,
+    "catalogue_parent_events": 2133,
+    "high_confidence": 448,
+    "ibtracs_storms_considered": 3918,
     "low_confidence": 46,
-    "matched_tracks": 747,
-    "medium_confidence": 262,
-    "named_high_or_medium": 93
+    "matched_tracks": 757,
+    "medium_confidence": 263,
+    "named_high_or_medium": 94
   },
   "schema": "lps-ibtracs-v04r01-crosswalk-v1",
   "source": "NOAA NCEI IBTrACS v04r01 NI and WP basin CSVs",
@@ -12489,7 +12609,7 @@
       "basin": "NI",
       "end": "2004-12-05T06:00:00+00:00",
       "name": "",
-      "path": "_g^_aek@?nwHn}@~xFn}@~xF~{B~xF~{B~xFn}@~xFn}@nwHn}@~xF?~xFo}@nzDo}@~xF_|B~xF_|B~xF_|B~xF_|B~xFozD~xFozDnwH_yF~xF_yF~xF_yFnzDozDnzD_|BnzD_|BnzD_vJ~xF_yF~uJ_yFntL_yF~uJo}@~xF?nzD_|B~xFozD~{B_yFnzDo}@~{B_|Bn}@ozDntLo}@n}@?nzD?~xFo}@~xFo}@nwHo}@nwHo}@nwHo}@nwH?nzD?nzD?nzD?nzDo}@~{B?~{B?nzD?~{Bn}@nzDn}@~xF~{B~xF~{B~xF~{B~xFnzDnwHnzDnwHnzDnwHnwH~uJntL~uJ~rNntL~uJnqP~uJ~uJntLn}@~rN_|B",
+      "path": "_g^_aek@?nwHn}@~xFn}@~xF~{B~xF~{B~xFn}@~xFn}@nwHn}@~xF?~xFo}@nzDo}@~xF_|B~xF_|B~xF_|B~xF_|B~xFozD~xF_|BnzDozD~xFozD~xFowH~xF_yF~xF_|B~{B_|B~xFotL~xF_yF~uJ_yFntL_yF~uJo}@~xF?nzD_|B~xFozD~{B_yFnzDo}@~{B_|Bn}@ozDntLo}@n}@?nzD?~xFo}@~xFo}@nwHo}@nwHo}@nwHo}@nwH?nzD?nzD?nzD?nzDo}@~{B?~{B?nzD?~{Bn}@nzDn}@~xF~{B~xF~{B~xF~{B~xFnzDnwHnzDnwHnzDnwHnwH~uJntL~uJ~rNntL~uJnqP~uJ~uJntLn}@~rN_|B",
       "start": "2004-11-27T00:00:00+00:00"
     },
     "2005012N04090": {
@@ -13322,7 +13442,7 @@
       "basin": "NI",
       "end": "2019-05-04T12:00:00+00:00",
       "name": "Fani",
-      "path": "obd@_v`v@_|Bn}@o}@n}@o}@~{B_|Bn}@ozDo}@_yF?ozDn}@ozD~{B_yFn}@_yF?ozD?_|B?_yFn}@owHn}@_yFnzD_|B~xF_|BnzDozDn}@o}@?_|B?_|B~{B_yFnzDo}@n}@o}@?_|Bn}@_|B?_|B~{BowH?owHn}@_yF?ozD~{B_yFn}@_yF~{BowHn}@owHnzD_yF~xFozDnwHozDnwHo}@~{Bo}@~{Bo}@~{BozDn}@_|Bn}@o}@?ozDo}@_yF?o}@o}@_|B?ozDo}@_yFozDozDo}@_vJo}@_yF?_yF?ozDo}@_yFo}@ozD_|BowHozDowH_|B_vJ_|BowH_|BowH_yF_yF_yFowHowHowHotL_vJ_yFowHowHotLowH_yF_yF_yF_sN",
+      "path": "obd@_v`v@_|Bn}@o}@n}@_|B~{BozD~{B_|B?ozD?ozDn}@ozD?_yFn}@_yF?ozD?_|B?_yFn}@owHn}@_yFnzD_|B~xF_|BnzDozDn}@o}@?_|B?_|B~{B_yFnzDo}@n}@o}@?_|Bn}@_|B?_|B~{BowH?owHn}@_yF?ozD~{B_yFn}@_yF~{BowHn}@owHnzD_yF~xFozDnwHozDnwHo}@~{Bo}@~{Bo}@~{BozDn}@_|Bn}@o}@?ozDo}@_yF?o}@o}@_|B?ozDo}@_yFozDozDo}@_vJo}@_yF?_yF?ozDo}@_yFo}@ozD_|BowHozDowH_|B_vJ_|BowH_|BowH_yF_yF_yFowHowHowHotL_vJ_yFowHowHotLowH_yF_yF_yF_sN",
       "start": "2019-04-25T18:00:00+00:00"
     },
     "2019160N11073": {
@@ -13710,40 +13830,103 @@
       "path": "oqjGoz}q@o}@o}@o}@o}@?_|B?ozDo}@ozDo}@o}@",
       "start": "2024-12-20T12:00:00+00:00"
     },
+    "2025144N17073": {
+      "basin": "NI",
+      "end": "2025-05-24T18:00:00+00:00",
+      "name": "",
+      "path": "_`kI_xpk@?_|B?o}@o}@_yFo}@_vJo}@owHo}@owH",
+      "start": "2025-05-24T00:00:00+00:00"
+    },
+    "2025149N21088": {
+      "basin": "NI",
+      "end": "2025-05-30T06:00:00+00:00",
+      "name": "",
+      "path": "_guKor{t@owH?otLo}@_|Bo}@?o}@ozDozDowHozD_vJo}@owHo}@_|B_|B_sN_vJ",
+      "start": "2025-05-29T00:00:00+00:00"
+    },
+    "2025196N27075": {
+      "basin": "NI",
+      "end": "2025-07-15T18:00:00+00:00",
+      "name": "",
+      "path": "_dvO_t_m@ozD~xFotLntL_vJ~uJ_|B~{B??",
+      "start": "2025-07-15T03:00:00+00:00"
+    },
+    "2025198N25082": {
+      "basin": "NI",
+      "end": "2025-07-19T18:00:00+00:00",
+      "name": "",
+      "path": "_ekN_t|p@?nzDo}@nzDo}@~xF_|BnwHo}@nzDo}@~{BozD~xF_|B~xFo}@nwH?nwHozD~xFozD~xFo}@nzDo}@~xFo}@ntLo}@ntLo}@nwH?~xF?nzD?~{B?nzD?~xF",
+      "start": "2025-07-17T00:00:00+00:00"
+    },
+    "2025206N21090": {
+      "basin": "NI",
+      "end": "2025-07-26T18:00:00+00:00",
+      "name": "",
+      "path": "_~`Lo`su@ozDntLozD~xFozDnwHozDnwH_|B~xF_|B~xF_|BntLo}@nqP?~oR?ne`@?~uJ???~{B?nwH",
+      "start": "2025-07-25T00:00:00+00:00"
+    },
+    "2025231N19085": {
+      "basin": "NI",
+      "end": "2025-08-19T06:00:00+00:00",
+      "name": "",
+      "path": "ocpJ_d{r@o}@n}@??o}@o}@_|B~{BowH~rN_|BntL",
+      "start": "2025-08-18T12:00:00+00:00"
+    },
     "2025240N15117": {
       "basin": "WP",
       "end": "2025-08-31T06:00:00+00:00",
       "name": "Nongfa",
-      "path": "_a`H_ghfAo}@~{B?~{Bo}@~{Bo}@nzDo}@nzDo}@~xFo}@nwHozD~uJ_|BnwH_|BnwHo}@~xF_|BnwH_yFnwH_yF~uJo}@~rN?~rN_|B~rN_|BntL_|BnwHo}@ntLo}@~oR?nnTn}@~oR~{B~rNnzDntLnzD~rNo}@ntL_|B~uJ",
+      "path": "_a`H_ghfAo}@~{B?~{Bo}@~{B_|BnzDo}@nwH_|BnwHo}@~xF_|B~xFo}@nwH_|BnwH_|BnwHo}@~xF_yFnwHozDntL_|BntLo}@~rNo}@ntL_|B~rN_|BnwHo}@ntLo}@nnT?nnT~{B~oRn}@nqP~{BnqP~{B~rNn}@nzD_|B~uJ",
       "start": "2025-08-27T18:00:00+00:00"
     },
-    "2025274N16087": {
+    "2025250N25073": {
       "basin": "NI",
-      "end": "2025-10-02T12:00:00+00:00",
+      "end": "2025-09-10T18:00:00+00:00",
       "name": "",
-      "path": "opuHomxs@owHn}@ozDn}@o}@~{B?nzDo}@nzDozDnzDotL~{BotLn}@owHn}@_yFn}@",
-      "start": "2025-10-01T06:00:00+00:00"
+      "path": "_hgNo_gk@~xFn}@nzD~{Bn}@~xFo}@~xFo}@~{Bo}@??n}@o}@n}@o}@n}@o}@~{B_|B~{BozDnzDozD~xF_|BnzDo}@nzD?~{B?n}@n}@~{B~xFnzD~{B~{Bn}@~{Bn}@nzDn}@nzD?nzDn}@~xF?~xF?nwH?nwH?nwH?~xF?~xF?nwH",
+      "start": "2025-09-06T18:00:00+00:00"
     },
-    "2025300N11086": {
+    "2025270N19086": {
       "basin": "NI",
-      "end": "2025-10-29T00:00:00+00:00",
+      "end": "2025-09-28T00:00:00+00:00",
+      "name": "",
+      "path": "o}wJosps@?nzD?nzD?nzD?~xF?~uJ?~rNo}@nqPozD~oRozD~oRozD~oRo}@~lVn}@nkX",
+      "start": "2025-09-26T12:00:00+00:00"
+    },
+    "2025274N15087": {
+      "basin": "NI",
+      "end": "2025-10-03T06:00:00+00:00",
+      "name": "",
+      "path": "oyiHog`t@?nzDo}@~{Bo}@~{B_|Bn}@_|B?ozD?ozDn}@ozDn}@owHn}@owH~{BozDn}@owH~{BowHnzDozDn}@_|BnzD_|B~{Bo}@n}@ozD~{BowH~xFowHn}@",
+      "start": "2025-09-30T18:00:00+00:00"
+    },
+    "2025298N11089": {
+      "basin": "NI",
+      "end": "2025-10-30T00:00:00+00:00",
       "name": "Montha",
-      "path": "ou{Eosps@n}@~xFo}@nzD_vJ?_vJn}@o}@nwHo}@nwH_|B~{B_yFn}@owH~{B_yFnzD_|B~{Bo}@~{BozD~{B_yFnzD_yF~{BozDnzD?~xFo}@~xF_yF?owHo}@",
-      "start": "2025-10-26T12:00:00+00:00"
+      "path": "_}qE_hiu@n}@o}@?n}@n}@~{Bo}@~xF?nzDo}@~{Bo}@nzDo}@~{B?nzD_|B~{B?~{Bo}@~{Bo}@~xF_|BnzDozDnzDozDnzD_yF~xF_|BnzD_|BnzD_yF~{B_|B~{B_yF~{BozD~{B_yFnzD_|B~{B_yFnzDozDnzDozDnzD_|B~{B_|B~{B_|B?_yF?ozDnzD_yF~{BowHnzDowH~{B_yFnzD_yFnzDozD~{BowH?",
+      "start": "2025-10-25T00:00:00+00:00"
     },
-    "2025329N05100": {
-      "basin": "NI",
-      "end": "2025-11-30T06:00:00+00:00",
+    "2025329N04100": {
+      "basin": "WP",
+      "end": "2025-12-01T12:00:00+00:00",
       "name": "Senyar",
-      "path": "_nhBogz{@n}@~{Bn}@~{B~{BnzDn}@nzD?nzD?nzDn}@n}@nzDn}@~{Bo}@~{Bo}@n}@ozD~{BowHn}@owH?ozDn}@ozD?o}@?_|B?ozD?ozD?ozD?_|B?ozDo}@ozD?o}@o}@owH_|B_sN_|BoqPo}@_yFo}@_yFozD_yFo}@owH?_yF?_yF_|B_yF_|BozD_|BowHozDowHozDozD_yF_|BowH_|BowH?",
-      "start": "2025-11-25T03:00:00+00:00"
+      "path": "_}tA_}g|@?~{Bo}@~xFo}@~{Bo}@nzD?~{Bo}@~{B?~{B?~{B?nzDn}@n}@~{Bn}@~{Bo}@~{Bo}@n}@ozD~{BozDn}@ozD~{BozDn}@ozDn}@ozDn}@_|Bn}@_yFn}@_yF?_yFo}@_yFo}@_vJ_|BotL_|B_yFozDozD_|B_|B_|BozDo}@ozDo}@owHo}@owH?_yFo}@owHo}@ozD_|B_yFozDozD_|BozDozD_yF_yF_|BozD_|B_yFozDowHozDozDozDozDozDozDozDozD_yF_|B_yFo}@ozD_|BozD_|BozD_|BozDozD_|B",
+      "start": "2025-11-24T18:00:00+00:00"
     },
-    "2025331N07081": {
+    "2025331N06082": {
       "basin": "NI",
-      "end": "2025-12-02T12:00:00+00:00",
+      "end": "2025-12-03T00:00:00+00:00",
       "name": "Ditwah",
-      "path": "_|_C_}pp@_|B_vJ_|BozDozDn}@ozDnzD_|B~{Bo}@~{Bo}@n}@o}@n}@o}@n}@o}@?o}@?_|Bn}@_|Bn}@_|B?_|B?_|B?ozD?_|B?_|B?o}@?o}@?_|B?ozD?_|B?_|B?o}@?_|B?_|Bo}@o}@ozDo}@ozD_|B?ozDn}@ozDn}@_|B~{Bo}@n}@n}@?n}@~{B~{Bn}@n}@n}@??n}@_|Bn}@o}@n}@n}@?~{B",
-      "start": "2025-11-27T00:00:00+00:00"
+      "path": "ocvB_khq@_|B?_|Bn}@ozD~{BozDn}@_|B~{BozD~{Bo}@n}@_|B~{Bo}@n}@o}@n}@o}@n}@_|B?o}@?_|Bn}@o}@n}@_|B?_|B?_|Bn}@_|B?ozD?_|Bn}@_|B?_|B?_|B?o}@o}@ozD?_|B?_|Bo}@_|B?o}@o}@_|B?ozD?_|B?_|B?o}@?_|B?n}@?n}@o}@?n}@??n}@n}@??n}@n}@~{Bn}@n}@n}@n}@n}@n}@n}@n}@~{B?~{Bn}@~{B",
+      "start": "2025-11-26T18:00:00+00:00"
+    },
+    "2026266N18085": {
+      "basin": "NI",
+      "end": "2026-09-24T00:00:00+00:00",
+      "name": "",
+      "path": "_wvI_gwr@?o}@??o}@n}@o}@~{B?nzD?nzD?~{B?n}@o}@?_|B?",
+      "start": "2026-09-22T18:00:00+00:00"
     }
   }
 }

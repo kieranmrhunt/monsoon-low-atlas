@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
 import os
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import numpy as np
@@ -20,6 +20,8 @@ from .forecast_core import (
     atomic_write_json,
     atomic_write_json_gz,
     compact_track_payload,
+    GRID_LATS,
+    GRID_LONS,
     haversine_km,
     iso_z,
     manifest_entry_horizon_hours,
@@ -28,7 +30,7 @@ from .forecast_core import (
     track_sidecar_url,
     utc_now,
 )
-from .sources import MODEL_DEFINITIONS, NcepAdapter, available_forecast_steps
+from .sources import AIGEFS_MEMBERS, MODEL_DEFINITIONS, NcepAdapter, available_forecast_steps
 from .update import latest_entry, read_manifest
 
 
@@ -52,17 +54,22 @@ def _from_json_bytes(value: np.ndarray) -> Any:
 
 
 def build_member(cycle_text: str, member: str, output: Path) -> None:
-    if not member.startswith("p") or not member[1:].isdigit() or not 1 <= int(member[1:]) <= 31:
+    if member not in AIGEFS_MEMBERS or output.stem != member:
         raise ValueError(f"invalid AIGEFS member {member!r}")
     cycle = parse_cycle(cycle_text)
     steps = available_forecast_steps("aigefs", cycle)
+    if output.exists():
+        validate_member(read_member(output, cycle_text), member, steps)
+        return
     adapter = NcepAdapter("aigefs", workers=1)
     if not adapter.cycle_complete(cycle, int(steps[-1])):
         raise RuntimeError(f"AIGEFS {cycle_text} is no longer complete at NOMADS")
     result = adapter._load_member(cycle, steps, member)
+    validate_member(result, member, steps)
     output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output.with_suffix(output.suffix + f".part-{os.getpid()}")
-    with temporary.open("wb") as stream:
+    # Several Slurm workers can race to finish a retry, even with the same
+    # process ID on different nodes. Link the flushed file only if still absent.
+    with NamedTemporaryFile(dir=output.parent, prefix=f"{output.name}.part-") as stream:
         np.savez_compressed(
             stream,
             cycle=np.asarray(cycle_text),
@@ -74,14 +81,33 @@ def build_member(cycle_text: str, member: str, output: Path) -> None:
             tracking_qa=_json_bytes(result["tracking_qa"]),
             source_gap_steps=np.asarray(result.get("source_gap_steps", []), dtype=np.int16),
         )
-    os.replace(temporary, output)
+        stream.flush()
+        try:
+            os.link(stream.name, output)
+        except FileExistsError:
+            validate_member(read_member(output, cycle_text), member, steps)
+
+
+def validate_member(result: dict[str, Any], member: str, steps: list[int]) -> None:
+    """Never mix fields from another member or a partial grid into the cache."""
+    if result["member"] != member or result["tracking_qa"].get("member") != member or any(
+        track.get("member") != member for track in result["tracks"]
+    ):
+        raise ValueError(f"AIGEFS member metadata disagrees with {member}")
+    if "steps" in result and result["steps"] != steps:
+        raise ValueError(f"Incomplete AIGEFS lead axis for {member}")
+    shape = (len(steps), len(GRID_LATS), len(GRID_LONS))
+    for key in ("vorticity", "precipitation"):
+        values = result[key]
+        if values.shape != shape or not np.isfinite(values).all():
+            raise ValueError(f"Invalid AIGEFS {member} {key} grid")
 
 
 def read_member(path: Path, cycle_text: str) -> dict[str, Any]:
     with np.load(path, allow_pickle=False) as values:
         if str(values["cycle"]) != cycle_text:
             raise ValueError(f"{path} belongs to AIGEFS {values['cycle']}, not {cycle_text}")
-        return {
+        result = {
             "member": str(values["member"]),
             "steps": values["steps"].astype(int).tolist(),
             "vorticity": np.asarray(values["vorticity"], dtype=np.float32),
@@ -90,6 +116,10 @@ def read_member(path: Path, cycle_text: str) -> dict[str, Any]:
             "tracking_qa": _from_json_bytes(values["tracking_qa"]),
             "source_gap_steps": values["source_gap_steps"].astype(int).tolist(),
         }
+    member = result["member"]
+    if member not in AIGEFS_MEMBERS or path.stem != member:
+        raise ValueError(f"AIGEFS shard name/member mismatch: {path} contains {member!r}")
+    return result
 
 
 def combined_payload(
@@ -97,11 +127,18 @@ def combined_payload(
     member_paths: list[Path],
     *,
     minimum_members: int = MINIMUM_PUBLISHABLE_MEMBERS,
+    check_operational_grid: bool = False,
 ) -> dict[str, Any]:
     if not 1 <= minimum_members <= 31:
         raise ValueError("minimum_members must be between 1 and 31")
     results = [read_member(path, cycle_text) for path in member_paths]
     by_member = {result["member"]: result for result in results}
+    if len(by_member) != len(results):
+        raise ValueError("Duplicate AIGEFS member shards")
+    if check_operational_grid:
+        expected = available_forecast_steps("aigefs", parse_cycle(cycle_text))
+        for result in results:
+            validate_member(result, result["member"], expected)
     results = [by_member[key] for key in sorted(by_member, key=lambda value: int(value[1:]))]
     geometry_rejections: list[str] = []
     retained = []
@@ -283,9 +320,10 @@ def main() -> None:
             newest = max(newest, parse_cycle(str(published["cycle"])))
         print(",".join(missing_recent_cycles(manifest, newest, args.hours)))
         return
-    paths = sorted(args.members.glob("p*.npz"))
+    paths = [args.members / f"{member}.npz" for member in AIGEFS_MEMBERS
+             if (args.members / f"{member}.npz").is_file()]
     payload = combined_payload(
-        args.cycle, paths, minimum_members=args.minimum_members
+        args.cycle, paths, minimum_members=args.minimum_members, check_operational_grid=True
     )
     write_staging(payload, args.output_root, args.atlas_core)
     print(args.output_root / "manifest.json")

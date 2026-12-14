@@ -44,6 +44,8 @@ assert(q.era5CatalogueAvailable(empty), 'a day without a storm is still covered'
 assert.equal(q.era5AnalysisTracks(empty).length, 0);
 assert.equal(q.analysisOnlyTimeline(empty).length, 4);
 assert(q.archiveMonths().includes('1940-01'), 'calendar includes analysis-only months');
-assert(!q.era5CatalogueAvailable(Date.parse('2026-01-01T00:00:00Z')), 'missing catalogue coverage is not reported as no storm');
-assert.equal(q.era5AnalysisTracks(Date.parse('2026-01-01T00:00:00Z')).length, 0);
+assert(q.era5AnalysisTracks(Date.parse('2026-01-01T00:00:00Z')).some(track => track.id === '12721'));
+assert(q.era5AnalysisTracks(Date.parse('2026-09-30T23:00:00Z')).some(track => track.id === '12819'));
+assert(!q.era5CatalogueAvailable(Date.parse('2026-10-01T00:00:00Z')), 'missing catalogue coverage is not reported as no storm');
+assert.equal(q.era5AnalysisTracks(Date.parse('2026-10-01T00:00:00Z')).length, 0);
 console.log('Forecast ERA5 independent-catalogue tests passed.');

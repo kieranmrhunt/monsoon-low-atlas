@@ -26,8 +26,12 @@ if [[ -f /home/users/kieran/.cache/matplotlib/fontlist-v390.json ]]; then
 fi
 
 cd "$ATLAS_ROOT"
+extra_args=()
+if [[ -n "${LPS_WEATHER_SOURCE_DIR:-}" ]]; then
+	extra_args+=(--source-dir "$LPS_WEATHER_SOURCE_DIR")
+fi
 "$PYTHON" scripts/build_vorticity_videos.py \
 	--field "$FIELD" \
 	--month-manifest "$MONTH_MANIFEST" \
 	--task-id "${SLURM_ARRAY_TASK_ID}" \
-	--output-dir "$OUTPUT_DIR"
+	--output-dir "$OUTPUT_DIR" "${extra_args[@]}"

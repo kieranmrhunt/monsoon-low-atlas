@@ -24,7 +24,10 @@ IFS=',' read -ra CYCLE_VALUES <<< "$CYCLES"
 SUCCESS=0
 for CYCLE in "${CYCLE_VALUES[@]}"; do
   MEMBER_ROOT="$MEMBER_CACHE/$CYCLE"
-  COUNT="$(find "$MEMBER_ROOT" -maxdepth 1 -type f -name 'p??.npz' 2>/dev/null | wc -l)"
+  COUNT=0
+  for MEMBER in "$MEMBER_ROOT"/p{00..30}.npz; do
+    if [[ -s "$MEMBER" ]]; then ((COUNT+=1)); fi
+  done
   if (( COUNT < MINIMUM_MEMBERS )); then
     echo "Skipping AIGEFS $CYCLE: only $COUNT/31 member shards completed" >&2
     continue

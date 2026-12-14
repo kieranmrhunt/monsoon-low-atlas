@@ -19,6 +19,14 @@ TRACKER_ROOT = ATLAS_ROOT.parent / "lps-v5.3-continuity-framework"
 DETECTOR = TRACKER_ROOT / "lps53_detect.py"
 LINKER = TRACKER_ROOT / "lps53_link.py"
 PARAMETERS = TRACKER_ROOT / "params/lps_v5.4.2_liberal_poststitch_identity.json"
+if not LINKER.is_file():
+    from importlib.resources import files
+
+    TRACKER_ROOT = Path(str(files("lps"))) / "resources" / "era5"
+    DETECTOR = TRACKER_ROOT / "detection/lps53_detect.py"
+    LINKER = TRACKER_ROOT / "linking/lps53_link.py"
+    PARAMETERS = TRACKER_ROOT / "linking/params" / PARAMETERS.name
+
 TRACKING_SCHEMA = "lps-atlas-reanalysis-tracking-v1"
 SOURCES = ("merra2", "imdaa", "jra55", "erainterim")
 

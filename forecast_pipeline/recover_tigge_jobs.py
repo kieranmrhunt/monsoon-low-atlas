@@ -227,8 +227,13 @@ def inspect_job(
     }
     if record["published"]:
         return record
+    return result_metadata(record, key)
+
+
+def result_metadata(record: dict[str, Any], key: str) -> dict[str, Any]:
+    job_id = record["job_id"]
     try:
-        result = get_json(f"{base}/results", key)
+        result = get_json(f"{JOBS_URL}/{job_id}/results", key)
     except requests.HTTPError as error:
         if error.response is None or error.response.status_code not in {404, 410}:
             raise
@@ -410,11 +415,23 @@ def download_result(
     record: dict[str, Any], cache_root: Path, *, attempts: int = 3
 ) -> Path:
     target = cache_root / record["model"] / record["cycle"] / "all.grib"
+    if record.get("pair_cycles") and not cached_result_valid(target, record):
+        # A two-cycle response can never substitute for an individual GRIB.
+        retained = Path(record["retained_path"])
+        if not cached_result_valid(retained, record):
+            raise RuntimeError("Paired TIGGE cycle has no validated retained copy")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.link(retained, target)
+    download_asset(record, target, attempts=attempts)
+    record["retained_path"] = str(retain_grib(
+        target, record["model"], record["cycle"], request=record.get("request"), receipt=record,
+    ))
+    return target
+
+
+def download_asset(record: dict[str, Any], target: Path, *, attempts: int = 3) -> None:
     if cached_result_valid(target, record):
-        record["retained_path"] = str(retain_grib(
-            target, record["model"], record["cycle"], request=record.get("request"), receipt=record,
-        ))
-        return target
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{os.getpid()}.recover.part")
     last_error: Exception | None = None
@@ -442,10 +459,7 @@ def download_result(
                     f"{expected_checksum}; whole-file MD5 {actual_checksum}): {target}"
                 )
             os.replace(temporary, target)
-            record["retained_path"] = str(retain_grib(
-                target, record["model"], record["cycle"], request=record.get("request"), receipt=record,
-            ))
-            return target
+            return
         except Exception as error:
             last_error = error
             if attempt < attempts:
@@ -555,8 +569,10 @@ def main() -> None:
         raise ValueError("Unknown TIGGE models: " + ", ".join(sorted(unknown)))
     plan_path = args.plan or args.run_root / "plan.json"
     cycle_steps = planned_cycle_steps(plan_path) if args.plan or plan_path.is_file() else {}
+    inspected_pairs: set[str] = set()
     if args.from_inventory:
         previous = json.loads(args.from_inventory.read_text(encoding="utf-8"))
+        inspected_pairs.update(previous.get("inspected_pairs", []))
         created_after = parse_utc(str(previous["created_after_utc"]))
         summaries = [None] * int(previous.get("successful_jobs_scanned", 0))
         records = [
@@ -586,7 +602,10 @@ def main() -> None:
             previous = json.loads(inventory_path.read_text(encoding="utf-8"))
             previous_records = list(previous.get("records", []))
             previous_errors = list(previous.get("errors", []))
-        known_job_ids = {str(record.get("job_id", "")) for record in previous_records}
+            inspected_pairs.update(previous.get("inspected_pairs", []))
+        # After a rejected pair is replaced by two single-cycle retries, keep
+        # the old job out of future scans so it cannot replace the new records.
+        known_job_ids = {str(record.get("job_id", "")) for record in previous_records} | inspected_pairs
         pending_summaries = [
             job for job in summaries if str(job.get("jobID", "")) not in known_job_ids
         ]
@@ -596,14 +615,24 @@ def main() -> None:
             for error in previous_errors
             if str(error.get("job_id", "")) not in pending_ids
         ]
+        from .tigge_pairs import paired_jobs, recover_pair
+
+        pairs = paired_jobs(args.run_root, pending_ids, wanted_models)
         new_records, new_errors = inspect_jobs(
-            pending_summaries,
+            [job for job in pending_summaries if job["jobID"] not in pairs],
             key,
             wanted_models=wanted_models,
             public_root=args.public_root,
             workers=args.workers,
             cycle_steps=cycle_steps,
         )
+        if args.download:
+            for job_id, attempt in pairs.items():
+                try:
+                    new_records.extend(recover_pair(attempt, key, args.run_root, cycle_steps))
+                    inspected_pairs.add(job_id)
+                except Exception as error:
+                    new_errors.append({"job_id": job_id, "message": re.sub(r"https?://\S+", "[URL omitted]", str(error))})
         records = previous_records + new_records
         errors = previous_errors + new_errors
         for record in records:
@@ -635,7 +664,8 @@ def main() -> None:
     recoverable = [
         record
         for record in records
-        if not record["published"] and not record["staged"] and not record.get("result_expired")
+        if not record["published"] and not record["staged"]
+        and not record.get("result_expired") and not record.get("pair_invalid")
     ]
     downloaded: list[dict[str, Any]] = []
     if args.download:
@@ -678,6 +708,8 @@ def main() -> None:
         "already_staged": sum(bool(record["staged"]) for record in records),
         "recoverable": len(recoverable),
         "expired_results": sum(bool(record.get("result_expired")) and not record["published"] for record in records),
+        "invalid_pair_cycles": sum(bool(record.get("pair_invalid")) for record in records),
+        "inspected_pairs": sorted(inspected_pairs),
         "downloaded": len(ready),
         "records": records,
         "errors": unresolved_errors(records, errors, ready),

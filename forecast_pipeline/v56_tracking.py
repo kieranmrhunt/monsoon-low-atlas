@@ -38,21 +38,30 @@ from .forecast_core import (
 
 
 TRACKER_ROOT = Path(__file__).resolve().parents[2] / "lps-v5.3-continuity-framework"
-PARAMETER_PATH = TRACKER_ROOT / "params" / "lps_v5.4.2_liberal_poststitch_identity.json"
-
-if str(TRACKER_ROOT) not in sys.path:
+PARAMETER_NAME = "lps_v5.4.2_liberal_poststitch_identity.json"
+if (TRACKER_ROOT / "lps53_detect.py").is_file():
+    # Existing production installations keep the original frozen checkout.
     sys.path.insert(0, str(TRACKER_ROOT))
+    PARAMETER_PATH = TRACKER_ROOT / "params" / PARAMETER_NAME
+    import lps53_detect as detector
+    from lps53_link import link_candidate_dataframe
+else:
+    # The public tracker packages the same routines and parameter set.
+    from importlib.resources import files
+    from lps._engine import lps53_detect as detector
+    from lps._engine.lps53_link import link_candidate_dataframe
 
-from lps53_detect import (  # noqa: E402
-    apply_pressure_level_validity,
-    build_candidate_row,
-    candidates_in_domain,
-    compute_score_v53,
-    object_candidates_for_frame,
-    select_diverse_candidates,
-    with_v53_defaults,
-)
-from lps53_link import link_candidate_dataframe  # noqa: E402
+    PARAMETER_PATH = files("lps").joinpath("resources", "era5", "linking", "params", PARAMETER_NAME)
+    if hashlib.sha256(PARAMETER_PATH.read_bytes()).hexdigest() != "361bd54413215a674fbf77c7701f6ddff3dd3ba321d66b0d0de5dbc8a809cb8d":
+        raise RuntimeError("The installed tracker has different v5.6 parameters")
+
+apply_pressure_level_validity = detector.apply_pressure_level_validity
+build_candidate_row = detector.build_candidate_row
+candidates_in_domain = detector.candidates_in_domain
+compute_score_v53 = detector.compute_score_v53
+object_candidates_for_frame = detector.object_candidates_for_frame
+select_diverse_candidates = detector.select_diverse_candidates
+with_v53_defaults = detector.with_v53_defaults
 
 
 FORECAST_MINIMUM_SUPPORT_HOURS = 18

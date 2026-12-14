@@ -1,0 +1,67 @@
+{
+  "schema": "lps-v5.6-release-manifest-v1",
+  "status": "published",
+  "catalogue": {
+    "path": "lps_v5.6-era5-1940-202609-core.parquet",
+    "bytes": 75764969,
+    "sha256": "61c2d05014f82cdca1050ef6474ca22cd1ef18a700c8ac1285d93a6d6177550a",
+    "analysis_start": "1940-01-01T00:00:00Z",
+    "analysis_end": "2026-09-30T23:00:00Z",
+    "first_position": "1940-04-30T20:00:00Z",
+    "last_position": "2026-09-30T23:00:00Z",
+    "rows": 354778,
+    "physical_events": 2133,
+    "observed_rows": 299302,
+    "posterior_rows": 55476,
+    "source_calendar_months_audited": 1041
+  },
+  "csv": {
+    "path": "lps_v5.6-era5-1940-202609-core.csv.gz",
+    "bytes": 108540718,
+    "sha256": "c516011e0078f30c9ebeec5b814bc0f59dd34e1d0ef37f32b4581e944571c87e"
+  },
+  "publication": {
+    "zenodo_record": 25084269,
+    "zenodo_status": "published",
+    "zenodo_doi": "10.5281/zenodo.25084269",
+    "published_on": "2026-12-11"
+  },
+  "continuity": {
+    "complete_hourly_spans": true,
+    "non_hourly_steps": 0
+  },
+  "source_coverage": {
+    "status": "pass",
+    "analysis_period": {
+      "start": "1940-01-01T00:00:00Z",
+      "end": "2026-09-30T23:00:00Z",
+      "calendar_months": 1041
+    },
+    "provisional": true,
+    "historical_source_checks": {
+      "detector_manifest_schema_and_provenance_complete": true,
+      "detector_manifest_has_exactly_1032_ordered_months": true,
+      "detector_candidate_files_present_nonempty_and_sized": true,
+      "detector_month_manifests_match_recorded_hashes": true,
+      "link_manifest_reports_complete": true,
+      "link_manifest_uses_exact_detector_collection": true,
+      "link_manifest_catalogue_hash_matches": true,
+      "link_blocks_cover_every_year_and_status_hashes_match": true,
+      "exactly_1032_calendar_months": true,
+      "no_missing_months": true,
+      "no_unexpected_months": true,
+      "starts_at_1940_01_01_00utc": true,
+      "extends_through_2025_12_31_23utc": true
+    },
+    "extension_period": {
+      "start": "2026-01-01T00:00:00Z",
+      "end": "2026-09-30T23:00:00Z",
+      "calendar_months": 9
+    },
+    "source_checks": {
+      "analysis_final_verified": true,
+      "interpolation_final_verified": false,
+      "values_match": true
+    }
+  }
+}

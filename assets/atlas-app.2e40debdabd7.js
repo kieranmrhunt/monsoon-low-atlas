@@ -11,7 +11,7 @@
 	const SYSTEM_CODES = {1: 'L', 2: 'D', 3: 'DD', 4: 'CS', 5: 'SCS', 6: 'VSCS'};
 	const SEASON_MONTHS = {jjas: [6, 7, 8, 9], mam: [3, 4, 5], ond: [10, 11, 12], djf: [12, 1, 2], all: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]};
 	const CLASS_COLOURS = ['#8b7b63', '#c3931d', '#c9631b', '#ad4328', '#8f2938', '#64224f', '#35204e'];
-	const COMPLETE_END_YEAR = 2025;
+	const catalogueEndYear = () => Number(catalogueEndDate.slice(0, 4));
 	const MAP_DIRTY = Object.freeze({BASE: 1, WEATHER: 2, DATA: 4, OVERLAY: 8, ALL: 15});
 	const HOUR_MS = 3600000;
 	const CONCURRENT_CENTRE_SEPARATION_KM = 150;
@@ -55,7 +55,7 @@
 	let DETAIL;
 	let SECTIONS;
 	let catalogueStartDate = '1940-01-01';
-	let catalogueEndDate = '2025-12-31';
+	let catalogueEndDate = '2026-09-30';
 	let detailPromise;
 	let sectionPromise;
 	let T;
@@ -176,9 +176,9 @@
 		tab: 'explore',
 		timeMode: 'years',
 		yearMin: 1940,
-		yearMax: 2025,
+		yearMax: catalogueEndYear(),
 		dateMin: '1940-01-01',
-		dateMax: '2025-12-31',
+		dateMax: catalogueEndDate,
 		months: new Set(SEASON_MONTHS.all),
 		monthMode: 'active',
 		classes: new Set([1, 2, 3, 4, 5, 6]),
@@ -845,8 +845,8 @@
 			const pathDifference = Math.log(Math.max(10, Number(source[T.distance_km])) / Math.max(10, Number(comparison[T.distance_km])));
 			const intensityDistance = ['pct_deficit', 'pct_vort', 'pct_wind', 'pct_mslp_depth'].reduce((sum, field) => sum + ((Number(source[T[field]]) - Number(comparison[T[field]])) / 30) ** 2, 0) / 4;
 			const precipitationDifference = (Number(source[T.pct_precip]) - Number(comparison[T.pct_precip])) / 35;
-			const rainDaysDifference = Math.log(Math.max(1, Number(source[T.rain_days])) / Math.max(1, Number(comparison[T.rain_days])));
-			const stateRainDifference = Math.log(Math.max(1, Number(source[T.top_state_mean_x10])) / Math.max(1, Number(comparison[T.top_state_mean_x10])));
+			const rainDaysDifference = source[T.rain_days] && comparison[T.rain_days] ? Math.log(Math.max(1, Number(source[T.rain_days])) / Math.max(1, Number(comparison[T.rain_days]))) : 0;
+			const stateRainDifference = source[T.rain_days] && comparison[T.rain_days] ? Math.log(Math.max(1, Number(source[T.top_state_mean_x10])) / Math.max(1, Number(comparison[T.top_state_mean_x10]))) : 0;
 			const impactRegionPenalty = source[T.top_state_idx] === comparison[T.top_state_idx] ? 0 : 1;
 			let distance = shapeDistance / 9
 				+ .40 * intensityDistance
@@ -1244,7 +1244,7 @@
 	function parsedSearch() {
 		const query = state.search.trim().toLowerCase();
 		const number = Number(query);
-		const exactYear = /^\d{4}$/.test(query) && number >= 1940 && number <= 2025 ? number : null;
+		const exactYear = /^\d{4}$/.test(query) && number >= 1940 && number <= catalogueEndYear() ? number : null;
 		const dateMatch = query.match(/^(\d{4}-\d{2}-\d{2})(?:[ t](\d{2})(?::(\d{2}))?(?::\d{2})?z?)?$/);
 		const datePart = dateMatch ? dateMatch[1] : '';
 		const hourPart = dateMatch && dateMatch[2] != null ? Number(dateMatch[2]) : null;
@@ -1552,7 +1552,7 @@
 	function resetFilters() {
 		state.timeMode = 'years';
 		state.yearMin = 1940;
-		state.yearMax = 2025;
+		state.yearMax = catalogueEndYear();
 		state.dateMin = catalogueStartDate;
 		state.dateMax = catalogueEndDate;
 		state.months = new Set(SEASON_MONTHS.all);
@@ -1608,7 +1608,7 @@
 			applyFilters();
 		});
 		$('#mlaYearMax').addEventListener('change', event => {
-			state.yearMax = clamp(Number(event.target.value) || 2025, state.yearMin, 2025);
+			state.yearMax = clamp(Number(event.target.value) || catalogueEndYear(), state.yearMin, catalogueEndYear());
 			syncControls();
 			applyFilters();
 		});
@@ -1824,7 +1824,7 @@
 		const parameters = new URLSearchParams();
 		if (state.tab !== 'explore') parameters.set('tab', state.tab);
 		if (state.timeMode === 'dates') parameters.set('dates', `${state.dateMin},${state.dateMax}`);
-		else if (state.yearMin !== 1940 || state.yearMax !== 2025) parameters.set('years', `${state.yearMin}-${state.yearMax}`);
+		else if (state.yearMin !== 1940 || state.yearMax !== catalogueEndYear()) parameters.set('years', `${state.yearMin}-${state.yearMax}`);
 		const months = [...state.months].sort((a, b) => a - b);
 		if (months.join(',') !== SEASON_MONTHS.all.join(',')) parameters.set('months', months.join(','));
 		if (state.monthMode !== 'active') parameters.set('month', state.monthMode);
@@ -1873,7 +1873,7 @@
 		// discard an exact shared forecast selection before that panel reads it.
 		for (const key of [
 			'cmpair', 'cmseason', 'cmmetric',
-			'fmode', 'fdate', 'fhour', 'fquery', 'fruns', 'fanalysis', 'fmodels', 'finit',
+			'fmode', 'fdate', 'fhour', 'fquery', 'famod', 'facycle', 'fruns', 'fanalysis', 'fmodels', 'finit',
 			'fsystem', 'fgroup', 'ffocus', 'fmembers', 'fvalid', 'fweather', 'fweather_run',
 			'fzoom', 'fcentre'
 		]) {
@@ -1899,8 +1899,8 @@
 		const years = parameters.get('years');
 		if (years && /^\d{4}-\d{4}$/.test(years)) {
 			const [first, last] = years.split('-').map(Number);
-			state.yearMin = clamp(first, 1940, 2025);
-			state.yearMax = clamp(last, state.yearMin, 2025);
+			state.yearMin = clamp(first, 1940, catalogueEndYear());
+			state.yearMax = clamp(last, state.yearMin, catalogueEndYear());
 		}
 		const dates = (parameters.get('dates') || '').split(',');
 		if (dates.length === 2 && dates.every(value => /^\d{4}-\d{2}-\d{2}$/.test(value)) && dates[0] <= dates[1]) {
@@ -2241,12 +2241,13 @@
 			slider.value = '0';
 			slider.setAttribute('aria-valuetext', 'No selected track');
 		}
+		const activeLabel = count => `${count} system${count === 1 ? '' : 's'} active`;
 		let message = '';
 		if (weatherError) message = `${weatherError} · ${Number.isFinite(state.focusTimeMs) ? dateTime(state.focusTimeMs) : ''}`;
 		else if (weatherLoading && weatherDefinition) message = `Loading ${weatherDefinition.label}${Number.isFinite(state.focusTimeMs) ? ` · ${dateTime(state.focusTimeMs)}` : ''}…`;
 		else if (Number.isFinite(state.focusTimeMs) && state.focusSource === 'point' && state.selected != null) message = `${dateTime(state.focusTimeMs)} · ${mapTrackIndexes().length} centres shown · selected plus observation-supported companions`;
-		else if (Number.isFinite(state.focusTimeMs)) message = `${dateTime(state.focusTimeMs)} · ${mapTrackIndexes().length} systems active`;
-		else if (Number.isFinite(state.focusStartMs)) message = `${date(state.focusStartMs)} UTC · ${state.active.filter(index => pointRangeAtTime(index, state.focusStartMs, state.focusEndMs)).length} systems active · daily positions highlighted`;
+		else if (Number.isFinite(state.focusTimeMs)) message = `${dateTime(state.focusTimeMs)} · ${activeLabel(mapTrackIndexes().length)}`;
+		else if (Number.isFinite(state.focusStartMs)) message = `${date(state.focusStartMs)} UTC · ${activeLabel(state.active.filter(index => pointRangeAtTime(index, state.focusStartMs, state.focusEndMs)).length)}`;
 		else if (state.selected != null) message = 'Move the track-hour slider or click the selected track again to choose an hour.';
 		else if (weatherDefinition) message = 'Select a track, then choose an hour for the weather field.';
 		$('#mlaFocusTime').textContent = message;
@@ -2402,9 +2403,11 @@
 		const weights = new Float64Array(CORE.states.length);
 		const climatologyTotals = new Float64Array(CORE.states.length);
 		const climatologyWeights = new Float64Array(CORE.states.length);
-		let systemDays = 0;
+		let systemDays = 0, contributing = 0;
 		for (const index of indexes) {
-			const days = Math.max(1, Number(track(index)[T.rain_days]) || 1);
+			const days = Number(track(index)[T.rain_days]);
+			if (!days) continue;
+			contributing++;
 			systemDays += days;
 			const values = DETAIL.state_mean_x10[index] || [];
 			const climatologyValues = DETAIL.state_climatology_mean_x10 && DETAIL.state_climatology_mean_x10[index] || [];
@@ -2426,8 +2429,9 @@
 		const values = anomaly
 			? means.map((value, index) => Number.isFinite(value) && Number(climatology[index]) > 0 ? value / Number(climatology[index]) - 1 : NaN)
 			: means;
+		if (!contributing) return null;
 		const maximum = anomaly ? 1 : niceRainfallMaximum(Math.max(...values.filter(Number.isFinite)));
-		rainfallMapCache = {key, values, maximum, tracks: indexes.length, systemDays, mode: state.stateFill, anomaly, climatologyPeriod: DETAIL.state_rainfall && DETAIL.state_rainfall.climatology_period};
+		rainfallMapCache = {key, values, maximum, tracks: contributing, systemDays, mode: state.stateFill, anomaly, climatologyPeriod: DETAIL.state_rainfall && DETAIL.state_rainfall.climatology_period};
 		return rainfallMapCache;
 	}
 
@@ -2677,7 +2681,7 @@
 		if (state.mapColour === 'single') return css('--mla-atlas-blue', '#3978a8');
 		if (state.mapColour === 'class') return CLASS_COLOURS[track(index)[T.category]];
 		if (state.mapColour === 'metric') return ramp(percentileMetric(index) / 100);
-		if (state.mapColour === 'year') return ramp((track(index)[T.start_year] - 1940) / (2025 - 1940));
+		if (state.mapColour === 'year') return ramp((track(index)[T.start_year] - 1940) / (catalogueEndYear() - 1940));
 		const item = crosswalk(index);
 		if (!item || !item.ib) return '#8b7b63';
 		return item.ib.confidence === 'high' ? '#08736f' : item.ib.confidence === 'medium' ? '#c3931d' : '#aa3d2d';
@@ -2914,7 +2918,7 @@
 		}
 		const pathLabel = layer === 'none' ? '' : ` · ${fmt(visiblePointCount(indexes))} selected-month positions`;
 		const rainfall = stateRainfallSummary();
-		const rainfallLabel = rainfall ? ` · IMD state ${rainfall.anomaly ? 'fractional climatology anomaly' : 'mean'} across ${fmt(rainfall.systemDays)} system-days` : '';
+		const rainfallLabel = rainfall ? ` · IMD state ${rainfall.anomaly ? 'fractional climatology anomaly' : 'mean'} across ${fmt(rainfall.systemDays)} system-days` : state.stateFill !== 'none' && DETAIL ? ' · No IMD rainfall for this selection' : '';
 		const sourceLabel = isAlternativeReanalysis(state.trackSource) ? ` · ${alternativeTracks} matched ${REANALYSIS_SOURCES[state.trackSource].label} geometries` : state.trackSource === 'compare' ? ' · selected matched analyses compared' : '';
 		const layerLabel = hideSubsetTracks ? 'subset tracks hidden while weather is on' : layer === 'density' ? 'ERA5 unique-track density' : layer === 'none' ? (state.selected == null ? 'no LPS subset layer' : 'selected system only') : layer;
 		$('#mlaMapStatus').textContent = `${fmt(indexes.length)} systems · ${layerLabel}${sourceLabel}${pathLabel}${rainfallLabel} · zoom ${fmt(state.mapZoom, 1)}×`;
@@ -4310,13 +4314,11 @@
 	}
 
 	function completeYear(year) {
-		if (year > COMPLETE_END_YEAR) return false;
-		const coverageStart = new Date(CORE.meta.coverage_start);
-		const firstYear = coverageStart.getUTCFullYear();
-		const firstMonth = coverageStart.getUTCMonth() + 1;
-		if (year > firstYear) return true;
-		if (year < firstYear) return false;
-		return ![...state.months].some(month => month < firstMonth);
+		// Compare like seasons. For example, the final year may cover JJAS only.
+		const start = Date.parse(CORE.meta.coverage_start);
+		const end = Date.parse(CORE.meta.coverage_end);
+		return state.months.size > 0 && [...state.months].every(month =>
+			Date.UTC(year, month - 1, 1) >= start && Date.UTC(year, month, 0, 23) <= end);
 	}
 
 	function selectedExposureDays(year) {
@@ -4431,7 +4433,7 @@
 		], {zero: true, xFormat: value => String(Math.round(value)), yFormat: value => fmt(value, state.climatologyMeasure === 'rate' ? 1 : 0)});
 		const slope = theilSenSlope(annualPoints) * 10;
 		const unit = state.climatologyMeasure === 'rate' ? 'systems per 100 days' : state.climatologyMeasure === 'system_days' ? 'system-days' : 'systems';
-		$('#mlaAnnualStatus').textContent = `${Number.isFinite(slope) ? `Theil–Sen descriptive slope ${slope >= 0 ? '+' : '−'}${fmt(Math.abs(slope), 2)} ${unit} decade⁻¹` : 'Trend unavailable'} · ${fmt(annualPoints.length)} exposed years · no attribution implied.`;
+		$('#mlaAnnualStatus').textContent = `${Number.isFinite(slope) ? `Theil–Sen descriptive slope ${slope >= 0 ? '+' : '−'}${fmt(Math.abs(slope), 2)} ${unit} decade⁻¹` : 'Trend unavailable'} · ${fmt(annualPoints.length)} exposed years.`;
 		$('#mlaAnnualData').innerHTML = accessibleTable(['Year', annualLabel, 'Systems', 'Selected days', 'System-days', '11-year mean'], annualPoints.map((point, index) => [point.x, fmt(point.y, state.climatologyMeasure === 'rate' ? 2 : 0), point.count, point.exposure, point.systemDays, fmt(smooth[index].y, 2)]));
 
 		const exposedYears = annualPoints.length;
@@ -4439,8 +4441,8 @@
 		const durations = state.active.map(index => Number(track(index)[T.duration_hours]));
 		const named = state.active.filter(index => officialName(index)).length;
 		$('#mlaClimatologyStats').innerHTML = [
-			['Filtered systems', fmt(state.active.length), exposedYears ? `${fmt(state.active.length / exposedYears, 2)} per exposed year` : 'No exposed years'],
-			['LPS system-days', fmt(totalSystemDays), 'Each system-date counted once'],
+			['Filtered systems', fmt(state.active.length), exposedYears ? `${fmt(annualPoints.reduce((sum, point) => sum + point.count, 0) / exposedYears, 2)} per exposed year` : 'No exposed years'],
+			['LPS system-days', fmt(totalSystemDays), ''],
 			['Median duration', durationText(median(durations)), `${fmt(quantile(durations, .25))}–${fmt(quantile(durations, .75))} h IQR`],
 			['Named cyclone matches', `${fmt(named / Math.max(1, state.active.length) * 100, 1)}%`, `${fmt(named)} credible named associations`]
 		].map(item => `<section class="mla-card mla-stat"><span>${esc(item[0])}</span><strong>${esc(item[1])}</strong><small>${esc(item[2])}</small></section>`).join('');
@@ -4459,7 +4461,9 @@
 
 		const decadeStart = Math.floor(periodYearMin() / 10) * 10;
 		const decades = [];
-		for (let value = decadeStart; value <= Math.min(periodYearMax(), COMPLETE_END_YEAR); value += 10) decades.push(value);
+		for (let value = decadeStart; value <= periodYearMax(); value += 10) {
+			if (annualPoints.some(point => point.x >= value && point.x < value + 10)) decades.push(value);
+		}
 		const classMatrix = decades.map(() => Array(6).fill(0));
 		const exposure = decades.map(decade => {
 			let years = 0;
@@ -4738,7 +4742,7 @@
 		if (!SECTIONS) {
 			emptyChart('mlaSubsetSectionChart', 'Loading filtered-subset ERA5 composites…');
 			emptyChart('mlaReferenceSectionChart', 'Loading reference ERA5 composites…');
-			$('#mlaSubsetSectionStatus').textContent = 'Loading one compact archive containing all 2,115 lifecycle-mean composites…';
+			$('#mlaSubsetSectionStatus').textContent = 'Loading storm composites…';
 			$('#mlaReferenceSectionStatus').textContent = 'Reference composite pending.';
 			ensureSections('Loading filterable ERA5 composites…').then(renderSubsetSections).catch(error => {
 				emptyChart('mlaSubsetSectionChart', 'Subset composites unavailable');
@@ -5116,8 +5120,8 @@
 		posteriorShare: {label: 'Posterior-position share', unit: '%', decimals: 1, value: index => track(index)[T.posterior_fraction_x1000] / 10, descending: true, note: 'Supported interpolated centres as a fraction of hourly positions'},
 		missingRun: {label: 'Longest supported missing run', unit: 'h', decimals: 0, value: index => track(index)[T.max_missing_run_hours], descending: true, note: 'Longest consecutive run without an observed detector fix'},
 		maxStepSpeed: {label: 'Maximum step speed', unit: 'm s⁻¹', decimals: 1, value: index => CORE.qc[index][Q.max_speed_ms], descending: true, note: 'QA diagnostic from consecutive hourly centres'},
-		rainDays: {label: 'UTC rain days', unit: 'days', decimals: 0, value: index => track(index)[T.rain_days], descending: true, note: 'UTC calendar days touched by the event track'},
-		stateRain: {label: 'Highest crossed-state mean rain', unit: 'mm day⁻¹', decimals: 1, value: index => track(index)[T.top_state_mean_x10] / 10, descending: true, note: 'Largest event-mean IMD rainfall among crossed states/UTs'},
+		rainDays: {label: 'UTC rain days', unit: 'days', decimals: 0, value: index => track(index)[T.rain_days] || NaN, descending: true, note: 'UTC calendar days touched by the event track'},
+		stateRain: {label: 'Highest crossed-state mean rain', unit: 'mm day⁻¹', decimals: 1, value: index => track(index)[T.top_state_mean_x10] >= 0 ? track(index)[T.top_state_mean_x10] / 10 : NaN, descending: true, note: 'Largest event-mean IMD rainfall among crossed states/UTs'},
 		northGenesis: {label: 'Genesis latitude', unit: '°N', decimals: 2, value: index => track(index)[T.gen_lat_x1000] / 1000, descending: true, note: 'Northernmost first published centre'},
 		southGenesis: {label: 'Genesis latitude', unit: '°N', decimals: 2, value: index => track(index)[T.gen_lat_x1000] / 1000, descending: false, note: 'Southernmost first published centre'},
 		eastGenesis: {label: 'Genesis longitude', unit: '°E', decimals: 2, value: index => track(index)[T.gen_lon_x1000] / 1000, descending: true, note: 'Easternmost first published centre'},
@@ -5638,11 +5642,9 @@
 
 	function renderData() {
 		const analysisCoverage = `${String(CORE.meta.coverage_start).slice(0, 10)} to ${String(CORE.meta.coverage_end).slice(0, 10)}`;
-		const retainedCoverage = CORE.meta.first_position && CORE.meta.last_position
-			? ` Retained event positions run from ${String(CORE.meta.first_position).slice(0, 10)} to ${String(CORE.meta.last_position).slice(0, 10)}.`
-			: '';
-		$('#mlaCoverageText').textContent = `Analysis source: ${analysisCoverage}; complete through ${COMPLETE_END_YEAR}.${retainedCoverage}`;
-		$('#mlaBuildText').textContent = `Atlas ${CORE.meta.atlas_version}, built ${CORE.meta.built_utc}; ${fmt(CORE.meta.tracks)} physical events and ${fmt(CORE.meta.rows)} hourly positions.`;
+		const caveat = CORE.meta.provisional ? ' The last two hours use ERA5T for interpolation.' : '';
+		$('#mlaCoverageText').textContent = analysisCoverage + '.' + caveat + ' IMD state rainfall ends in 2025.';
+		$('#mlaBuildText').textContent = `Atlas ${CORE.meta.atlas_version} · ${String(CORE.meta.built_utc).slice(0, 10)}`;
 		const version = $('#mlaCatalogueVersion');
 		if (version) version.textContent = `LPS ${CORE.meta.catalogue_version}`;
 		const rows = $('#mlaCatalogueRows');
@@ -5715,7 +5717,8 @@
 		catalogueStartDate = String(CORE.meta.coverage_start).slice(0, 10);
 		catalogueEndDate = String(CORE.meta.coverage_end).slice(0, 10);
 		state.yearMin = Number(catalogueStartDate.slice(0, 4));
-		state.yearMax = Number(catalogueEndDate.slice(0, 4));
+		state.yearMax = catalogueEndYear();
+		for (const selector of ['#mlaYearMin', '#mlaYearMax']) $(selector).max = catalogueEndYear();
 		state.dateMin = catalogueStartDate;
 		state.dateMax = catalogueEndDate;
 		for (const selector of ['#mlaDateMin', '#mlaDateMax']) {

@@ -48,7 +48,7 @@
 	const storedAnalyses = Array.isArray(storedPreferences.analysisSources)
 		? storedPreferences.analysisSources.filter(value => Object.hasOwn(ANALYSIS_TRACKS, value))
 		: storedPreferences.showEra5 === false ? [] : ['era5'];
-	const storedVerificationModels = Array.isArray(storedPreferences.verificationModels)
+	const storedVerificationModels = Array.isArray(storedPreferences.verificationModels) && storedPreferences.verificationModels.length > 0
 		? storedPreferences.verificationModels.filter(value => typeof value === 'string')
 		: null;
 	const state = {
@@ -60,6 +60,7 @@
 		selectedSystem: null, selectedGroupKeys: new Set(), hoveredSystemKey: '', isolateSystem: false, initialization: typeof storedPreferences.initialization === 'string' ? storedPreferences.initialization : 'latest',
 		archiveDate: /^\d{4}-\d{2}-\d{2}$/.test(storedPreferences.archiveDate || '') ? storedPreferences.archiveDate : DEFAULT_ARCHIVE_DATE,
 		archiveHour: ['00', '06', '12', '18'].includes(storedPreferences.archiveHour) ? storedPreferences.archiveHour : '00', archiveMonth: '', archiveEntry: null,
+		archiveModels: new Set(), archiveCycle: '', archiveStarts: null,
 		archiveSelected: new Set(), archivePayloads: new Map(), archiveLoads: new Map(), archiveTimelineTarget: null,
 		leadIndex: 0, timelineTimes: [], weather: 'none', weatherModel: '', showMembers: Boolean(storedPreferences.showMembers), analysisSources: new Set(storedAnalyses),
 		mapZoom: DEFAULT_MAP.zoom, mapCenterLon: DEFAULT_MAP.longitude,
@@ -99,7 +100,7 @@
 				verificationMetric: state.verificationMetric,
 				verificationGeneration: state.verificationGeneration,
 				verificationCommon: state.verificationCommon,
-				verificationModels: [...state.verificationModels]
+				verificationModels: state.verificationModels.size ? [...state.verificationModels] : undefined
 			}));
 		} catch (_) {
 			// Browsers with blocked storage still retain the same choices for this page view.
@@ -107,7 +108,7 @@
 	}
 
 	const FORECAST_URL_PARAMETERS = Object.freeze([
-		'fmode', 'fdate', 'fhour', 'fquery', 'fruns', 'fanalysis', 'fmodels', 'finit',
+		'fmode', 'fdate', 'fhour', 'fquery', 'famod', 'facycle', 'fruns', 'fanalysis', 'fmodels', 'finit',
 		'fsystem', 'fgroup', 'ffocus', 'fmembers', 'fvalid', 'fweather', 'fweather_run', 'fzoom', 'fcentre',
 		'fverify', 'fvmetric', 'fvgeneration', 'fvcommon', 'fvmodels'
 	]);
@@ -127,6 +128,8 @@
 			url.searchParams.set('fhour', state.archiveHour);
 			const query = $('#mlaForecastArchiveSearch').value.trim();
 			if (query) url.searchParams.set('fquery', query);
+			if (state.archiveModels.size) url.searchParams.set('famod', [...state.archiveModels].sort().join(','));
+			if (state.archiveCycle) url.searchParams.set('facycle', state.archiveCycle);
 			const selectedRuns = state.archiveSelected.size ? state.archiveSelected : state.requestedArchiveRuns;
 			url.searchParams.set('fruns', selectedRuns && selectedRuns.size ? [...selectedRuns].sort().join(',') : 'none');
 		}
@@ -468,6 +471,7 @@
 			state.manifest = {...state.manifest, ...value};
 			state.archiveManifestLoaded = true;
 			state.archiveEntriesCache = null;
+			state.archiveStarts = null;
 			state.archiveAvailability = null;
 			return state.manifest;
 		}).finally(() => { state.archiveManifestLoad = null; });
@@ -683,6 +687,7 @@
 			: '<option value="latest">Select a model to see cycles</option>';
 		select.value = state.initialization;
 		select.disabled = !selected.length;
+		updateLatestMemberCounts();
 		persistPreferences();
 	}
 
@@ -705,7 +710,7 @@
 			const attempt = (state.manifest.attempts || {})[model.id];
 			const unavailable = attempt && attempt.message ? ` · Last attempt: ${attempt.message}` : '';
 			const title = entry ? `${model.label} initialized ${formatUtc(entry.cycle_utc)}` : `${model.label} unavailable${unavailable}`;
-			return `<label class="mla-forecast-model-choice" style="--model-colour:${esc(modelTrackColour(model.id, model.colour))}" title="${esc(title)}"><input type="checkbox" value="${esc(model.id)}" ${checked ? 'checked' : ''} ${entry ? '' : 'disabled'}><i aria-hidden="true"></i><span>${esc(model.label)}</span>${entry ? '' : '<em>Unavailable</em>'}</label>`;
+			return `<label class="mla-forecast-model-choice" style="--model-colour:${esc(modelTrackColour(model.id, model.colour))}" title="${esc(title)}"><input type="checkbox" value="${esc(model.id)}" ${checked ? 'checked' : ''} ${entry ? '' : 'disabled'}><i aria-hidden="true"></i><span>${esc(model.label)}</span>${entry ? `<small data-forecast-members="${esc(model.id)}"></small>` : '<em>Unavailable</em>'}</label>`;
 		};
 		const grouped = [
 			['Deterministic', models.filter(model => model.kind !== 'ensemble')],
@@ -732,6 +737,183 @@
 		return state.archiveEntriesCache;
 	}
 
+	function archiveModelVisible(id) {
+		return !state.archiveModels.size || state.archiveModels.has(id);
+	}
+
+	// A run can be valid on a day even when no run started on that day.
+	// Only a published plan can establish that an absent run was expected.
+	function archiveStarts() {
+		if (state.archiveStarts) return state.archiveStarts;
+		const dates = new Map(), published = new Set(), models = new Set(), gaps = new Map(), backlog = new Map();
+		const day = date => {
+			if (!dates.has(date)) dates.set(date, {runs: [], missing: [], pending: []});
+			return dates.get(date);
+		};
+		for (const entry of archiveEntries()) {
+			published.add(payloadKey(entry.model, entry));
+			models.add(entry.model);
+			day(entry.cycle_utc.slice(0, 10)).runs.push(entry);
+		}
+		const planned = new Set(state.manifest.planned_backfill_cycles || []);
+		const missing = new Set((state.manifest.missing_cycles || []).filter(key => !planned.has(key)));
+		for (const [keys, field, totals] of [[missing, 'missing', gaps], [planned, 'pending', backlog]]) {
+			for (const key of keys) {
+				const match = /^([a-z0-9-]+):(\d{4})(\d\d)(\d\d)(\d\d)$/.exec(key);
+				if (!match || published.has(key)) continue;
+				const [, model, year, month, date, hour] = match;
+				const stamp = `${year}-${month}-${date}T${hour}:00:00Z`;
+				if (!Number.isFinite(Date.parse(stamp)) || new Date(stamp).toISOString().slice(0, 13) !== stamp.slice(0, 13)) continue;
+				day(stamp.slice(0, 10))[field].push({model, hour});
+				models.add(model);
+				totals.set(model, (totals.get(model) || 0) + 1);
+			}
+		}
+		for (const id of state.archiveModels) if (!models.has(id)) state.archiveModels.delete(id);
+		state.archiveStarts = {dates, models: archiveModelOrder(models), gaps, backlog};
+		return state.archiveStarts;
+	}
+
+	function startSummary(date) {
+		const day = archiveStarts().dates.get(date);
+		const runs = day ? day.runs.filter(entry => archiveModelVisible(entry.model)) : [];
+		const missing = day ? day.missing.filter(entry => archiveModelVisible(entry.model)) : [];
+		const pending = day ? day.pending.filter(entry => archiveModelVisible(entry.model)) : [];
+		const hours = runs.map(entry => entry.cycle_utc.slice(11, 13)).sort();
+		const times = state.archiveModels.size === 1 && hours.length ? ` at ${hours.join(', ')} UTC` : '';
+		let label = `${runs.length} published start${runs.length === 1 ? '' : 's'}${times}`;
+		if (missing.length) {
+			const byModel = new Map();
+			for (const {model, hour} of missing) {
+				if (!byModel.has(model)) byModel.set(model, []);
+				byModel.get(model).push(hour);
+			}
+			label += '. Missing ' + [...byModel].map(([id, times]) => `${modelDefinition(id).label} ${times.sort().join(', ')} UTC`).join(' · ');
+		}
+		if (pending.length) {
+			const times = state.archiveModels.size === 1 ? ` at ${pending.map(entry => entry.hour).sort().join(', ')} UTC` : '';
+			label += `. ${pending.length} TIGGE start${pending.length === 1 ? '' : 's'} awaiting backfill${times}`;
+		}
+		return {count: runs.length, gaps: missing.length, pending: pending.length, label};
+	}
+
+	function ensembleStatus(model, entry, payload) {
+		if (!entry && !payload) return null;
+		const available = payload?.members?.available ?? entry?.members_available;
+		const expected = payload?.members?.expected ?? entry?.members_expected;
+		if (Number.isInteger(expected) && expected > 1 && Number.isInteger(available) && available >= 0) {
+			const partial = available < expected;
+			const count = `${available}/${expected}`;
+			return {count, partial, label: `${partial ? 'Partial ensemble · ' : ''}${count} members`};
+		}
+		if (model.kind !== 'ensemble') return null;
+		return {count: '?', partial: false, label: 'Member count unavailable'};
+	}
+
+	function updateLatestMemberCounts() {
+		for (const node of root.querySelectorAll('[data-forecast-members]')) {
+			const id = node.dataset.forecastMembers;
+			const entry = activeEntry(id);
+			const status = ensembleStatus(modelDefinition(id), entry, state.latestPayloads.get(payloadKey(id, entry)));
+			node.classList.toggle('is-partial', Boolean(status?.partial));
+			node.textContent = status ? (status.partial ? `Partial ${status.count}` : status.count) : entry ? '' : 'No run';
+			node.title = status?.label || '';
+			node.setAttribute('aria-label', status?.label || node.textContent);
+			const parent = node.closest('label');
+			parent.title = entry ? `${formatUtc(entry.cycle_utc)}${status ? ' · ' + status.label : ''}` : 'No published run for this start time';
+		}
+	}
+
+	function archiveCycleGroups(entries) {
+		const cycles = new Map();
+		for (const entry of entries) {
+			const cycle = String(entry.cycle);
+			if (!cycles.has(cycle)) cycles.set(cycle, {cycle, time: entry.cycle_utc, models: new Set()});
+			cycles.get(cycle).models.add(entry.model);
+		}
+		return [...cycles.values()].sort((a, b) => b.cycle.localeCompare(a.cycle));
+	}
+
+	function renderArchiveFilters(entries) {
+		const modelSelect = $('#mlaForecastArchiveModel');
+		const cycleSelect = $('#mlaForecastArchiveCycle');
+		const filter = state.archiveModels;
+		const counts = new Map();
+		for (const entry of entries) counts.set(entry.model, (counts.get(entry.model) || 0) + 1);
+		const choices = archiveStarts().models.filter(id => !filter.has(id));
+		modelSelect.innerHTML = (filter.size ? '<option value="+" disabled selected>Add a model</option>' : '') +
+			'<option value="">All models</option>' + choices.map(id => {
+				const n = counts.get(id) || 0;
+				return `<option value="${esc(id)}">${esc(modelDefinition(id).label)} · ${n} run${n === 1 ? '' : 's'}</option>`;
+			}).join('');
+		$('#mlaForecastArchiveModelTags').innerHTML = [...filter].map(id => {
+			const label = modelDefinition(id).label;
+			return `<button type="button" class="mla-btn mla-btn-small" data-remove-model="${esc(id)}" aria-label="Remove ${esc(label)}">${esc(label)} ×</button>`;
+		}).join('');
+		const filtered = entries.filter(entry => archiveModelVisible(entry.model));
+		const cycles = archiveCycleGroups(filtered);
+		const nModels = filter.size || counts.size;
+		const shared = item => item.models.size === nModels;
+		const options = list => list.map(item =>
+			`<option value="${esc(item.cycle)}">${esc(formatUtc(item.time))} · ${item.models.size}/${nModels} model${nModels === 1 ? '' : 's'}</option>`
+		).join('');
+		const common = cycles.filter(shared), other = cycles.filter(item => !shared(item));
+		const group = (name, list) => list.length ? `<optgroup label="${name}">${options(list)}</optgroup>` : '';
+		const chosen = cycles.find(item => item.cycle === state.archiveCycle);
+		cycleSelect.innerHTML = '<option value="">All initialisations</option>' +
+			(state.archiveCycle && !chosen ? `<option value="${esc(state.archiveCycle)}">${esc(state.archiveCycle)} · No matching runs</option>` : '') +
+			group('All models in view', common) + group('Some models in view', other);
+		cycleSelect.value = state.archiveCycle;
+		cycleSelect.disabled = !cycles.length && !state.archiveCycle;
+		const load = $('#mlaForecastArchiveCompare');
+		const n = chosen ? chosen.models.size : 0;
+		load.disabled = !n || [...chosen.models].every(id => state.archiveSelected.has(`${id}:${chosen.cycle}`));
+		load.textContent = n ? (load.disabled ? `${n} selected` : `Load ${n} run${n === 1 ? '' : 's'}`) : 'Load runs';
+		const messages = [];
+		if (filter.size > 1 && !common.length && !state.archiveCycle) messages.push('No start time covers all selected models.');
+		const absent = [...filter].filter(id => chosen ? !chosen.models.has(id) : !counts.has(id));
+		if (absent.length) messages.push(`No matching run for ${absent.map(id => modelDefinition(id).label).join(', ')}.`);
+		if (state.archiveDate) messages.push(`${state.archiveDate} · ${startSummary(state.archiveDate).label}.`);
+		$('#mlaForecastArchiveFilterStatus').textContent = messages.join(' ');
+		return filtered.filter(entry => !state.archiveCycle || String(entry.cycle) === state.archiveCycle);
+	}
+
+	function bindArchiveFilters() {
+		const label = $('#mlaForecastArchiveMembersLabel');
+		label.insertAdjacentHTML('beforebegin', `
+			<div class="mla-archive-filters">
+				<label class="mla-field"><span class="mla-label">Archive models</span>
+					<select class="mla-select" id="mlaForecastArchiveModel" aria-describedby="mlaForecastArchiveFilterStatus"><option>All models</option></select>
+				</label>
+				<label class="mla-field"><span class="mla-label">Common initialisation (UTC)</span>
+					<select class="mla-select" id="mlaForecastArchiveCycle" aria-describedby="mlaForecastArchiveFilterStatus"><option>All initialisations</option></select>
+				</label>
+				<button class="mla-btn mla-btn-small" id="mlaForecastArchiveCompare" type="button" disabled>Load runs</button>
+			</div>
+			<div class="mla-archive-filter-info"><span id="mlaForecastArchiveModelTags"></span><span id="mlaForecastArchiveFilterStatus" role="status"></span></div>`);
+		$('.mla-archive-filters').append(label);
+		$('.mla-forecast-calendar-head p').textContent = 'Bars show valid forecasts. Counts show published UTC starts. P marks planned TIGGE backfill.';
+		$('#mlaForecastArchiveModel').addEventListener('change', event => {
+			if (event.target.value) state.archiveModels.add(event.target.value);
+			else state.archiveModels.clear();
+			populateArchive(false);
+		});
+		$('#mlaForecastArchiveModelTags').addEventListener('click', event => {
+			const button = event.target.closest('[data-remove-model]');
+			if (!button) return;
+			state.archiveModels.delete(button.dataset.removeModel);
+			populateArchive(false);
+			$('#mlaForecastArchiveModel').focus();
+		});
+		$('#mlaForecastArchiveCycle').addEventListener('change', event => {
+			state.archiveCycle = event.target.value;
+			populateArchive(false);
+		});
+		$('#mlaForecastArchiveCompare').addEventListener('click', () => {
+			if (state.archiveCycle) loadArchiveRuns(filteredArchive());
+		});
+	}
+
 	function archiveAvailability() {
 		if (state.archiveAvailability) return state.archiveAvailability;
 		const dates = new Map();
@@ -745,9 +927,9 @@
 				const hour = String(value.getUTCHours()).padStart(2, '0');
 				if (!dates.has(date)) dates.set(date, new Map());
 				const hours = dates.get(date);
-				if (!hours.has(hour)) hours.set(hour, {runs: new Set(), models: new Set()});
+				if (!hours.has(hour)) hours.set(hour, {runs: 0, models: new Set()});
 				const slot = hours.get(hour);
-				slot.runs.add(`${entry.model}:${entry.cycle}`);
+				slot.runs += 1;
 				slot.models.add(entry.model);
 			}
 		}
@@ -756,7 +938,7 @@
 	}
 
 	function archiveMonths() {
-		const months = new Set([...archiveAvailability().keys()].map(date => date.slice(0, 7)));
+		const months = new Set([...archiveAvailability().keys(), ...archiveStarts().dates.keys()].map(date => date.slice(0, 7)));
 		if (state.era5Catalogue) {
 			const date = new Date(state.era5Catalogue.start);
 			date.setUTCDate(1);
@@ -778,8 +960,9 @@
 	function chooseArchiveHour(date) {
 		const slots = archiveAvailability().get(date);
 		if (!slots || !slots.size) return state.archiveHour;
-		if (slots.has(state.archiveHour)) return state.archiveHour;
-		return [...slots.entries()].sort((a, b) => b[1].runs.size - a[1].runs.size || a[0].localeCompare(b[0]))[0][0];
+		const choices = [...slots].filter(([, slot]) => [...slot.models].some(archiveModelVisible));
+		if (!choices.length || choices.some(([hour]) => hour === state.archiveHour)) return state.archiveHour;
+		return choices.sort((a, b) => b[1].runs - a[1].runs || a[0].localeCompare(b[0]))[0][0];
 	}
 
 	function renderArchiveCalendar() {
@@ -796,7 +979,11 @@
 		select.disabled = false;
 		const requestedMonth = state.archiveMonth || (state.archiveDate ? state.archiveDate.slice(0, 7) : '');
 		state.archiveMonth = months.includes(requestedMonth) ? requestedMonth : months[months.length - 1];
-		select.innerHTML = months.map(month => `<option value="${esc(month)}">${esc(archiveMonthLabel(month))}</option>`).join('');
+		const monthKey = months.join(',');
+		if (select.dataset.months !== monthKey) {
+			select.innerHTML = months.map(month => `<option value="${esc(month)}">${esc(archiveMonthLabel(month))}</option>`).join('');
+			select.dataset.months = monthKey;
+		}
 		select.value = state.archiveMonth;
 		const monthIndex = months.indexOf(state.archiveMonth);
 		$('#mlaForecastCalendarPrevious').disabled = monthIndex <= 0;
@@ -810,7 +997,7 @@
 		const monthModels = new Set();
 		for (let day = 1; day <= days; day += 1) {
 			const date = `${state.archiveMonth}-${String(day).padStart(2, '0')}`;
-			for (const slot of (availability.get(date) || new Map()).values()) for (const model of slot.models) monthModels.add(model);
+			for (const slot of (availability.get(date) || new Map()).values()) for (const model of slot.models) if (archiveModelVisible(model)) monthModels.add(model);
 		}
 		const legend = $('#mlaForecastCalendarLegend');
 		if (legend) legend.innerHTML = archiveModelOrder(monthModels).map(modelId => {
@@ -822,19 +1009,24 @@
 			const date = `${state.archiveMonth}-${String(day).padStart(2, '0')}`;
 			const slots = availability.get(date) || new Map();
 			const analysisAvailable = era5CatalogueAvailable(Date.parse(`${date}T00:00:00Z`));
-			const available = slots.size > 0 || analysisAvailable;
+			const starts = startSummary(date);
+			const available = slots.size > 0 || analysisAvailable || starts.gaps > 0 || starts.pending > 0 || starts.count > 0;
 			const dayModels = new Set();
-			for (const slot of slots.values()) for (const model of slot.models) dayModels.add(model);
+			for (const slot of slots.values()) for (const model of slot.models) if (archiveModelVisible(model)) dayModels.add(model);
 			const orderedModels = archiveModelOrder(dayModels);
 			let details = orderedModels.length
 				? orderedModels.map(modelId => modelDefinition(modelId).label).join(', ')
-				: 'No processed models';
-			if (analysisAvailable) details += ` · ERA5: ${era5CatalogueTracksOnDay(Date.parse(`${date}T00:00:00Z`)).length} systems active on this date`;
+				: 'No valid forecasts in view';
+			details = `${date} · ${starts.label} · ${details}`;
+			if (analysisAvailable) {
+				const count = era5CatalogueTracksOnDay(Date.parse(`${date}T00:00:00Z`)).length;
+				details += ` · ERA5: ${count} active system${count === 1 ? '' : 's'}`;
+			}
 			const bars = orderedModels.map(modelId => {
 				const model = modelDefinition(modelId);
 				return `<i style="--calendar-model-colour:${esc(modelTrackColour(modelId, model.colour))}" title="${esc(model.label)}" aria-hidden="true"></i>`;
 			}).join('');
-			cells.push(`<button class="mla-forecast-calendar-day" type="button" data-forecast-calendar-date="${esc(date)}" aria-pressed="${state.archiveDate === date}" title="${esc(details)}" ${available ? '' : 'disabled'}><strong>${day}</strong><span class="mla-forecast-calendar-models">${bars}</span></button>`);
+			cells.push(`<button class="mla-forecast-calendar-day" type="button" data-forecast-calendar-date="${esc(date)}" aria-pressed="${state.archiveDate === date}" aria-label="${esc(details)}" title="${esc(details)}" ${available ? '' : 'disabled'}><strong>${day}</strong><small>${starts.count} <span>start${starts.count === 1 ? '' : 's'}</span>${starts.gaps ? ` <b>${starts.gaps} <span>missing</span></b>` : ''}${starts.pending ? `<br>P ${starts.pending}` : ''}</small><span class="mla-forecast-calendar-models">${bars}</span></button>`);
 		}
 		node.innerHTML = cells.join('');
 	}
@@ -869,6 +1061,8 @@
 	}
 
 	function applyAtlasArchiveContext(detail) {
+		state.archiveModels.clear();
+		state.archiveCycle = '';
 		const time = Number(detail && detail.time);
 		if (!Number.isFinite(time)) return false;
 		const date = new Date(time);
@@ -953,7 +1147,7 @@
 			state.archiveMonth = parsed.date.slice(0, 7);
 			persistPreferences();
 		} else if (!state.archiveDate) {
-			const matches = archiveNameEntries();
+			const matches = archiveNameEntries().filter(entry => archiveModelVisible(entry.model));
 			const target = raw ? bestArchiveTarget(matches) : Math.max(...archiveEntries().map(entry => new Date(entry.cycle_utc).getTime()).filter(Number.isFinite));
 			if (Number.isFinite(target)) setArchiveTarget(target);
 		}
@@ -1000,11 +1194,19 @@
 			if (!groups.has(entry.model)) groups.set(entry.model, []);
 			groups.get(entry.model).push(entry);
 		}
+		const {gaps, backlog} = archiveStarts();
+		for (const id of [...gaps.keys(), ...backlog.keys()]) if (!groups.has(id)) groups.set(id, []);
 		const modelHtml = [...groups.entries()].map(([id, values]) => {
+			const gapLabel = (gaps.has(id) ? ` · ${gaps.get(id)} missing` : '') +
+				(backlog.has(id) ? ` · ${backlog.get(id)} awaiting backfill` : '');
+			if (!values.length) return `<span class="mla-forecast-coverage-model"><strong>${esc(modelDefinition(id).label)}</strong>No published runs${gapLabel}</span>`;
 			const label = values[0].model_label || id;
-			return `<span class="mla-forecast-coverage-model"><strong>${esc(label)}</strong>${esc(formatUtc(values[0].cycle_utc, false))}–${esc(formatUtc(values[values.length - 1].cycle_utc, false))}</span>`;
+			const days = new Set(values.map(entry => entry.cycle_utc.slice(0, 10))).size;
+			return `<span class="mla-forecast-coverage-model"><strong>${esc(label)}</strong>${values.length} runs on ${days} dates · ${esc(formatUtc(values[0].cycle_utc, false))}–${esc(formatUtc(values[values.length - 1].cycle_utc, false))}${gapLabel}</span>`;
 		}).join('');
-		node.innerHTML = `<summary>Archive coverage</summary><div class="mla-forecast-coverage-models">${modelHtml}</div>`;
+		const coverage = state.manifest.recent_coverage_days;
+		const scope = coverage ? ` Missing counts cover the last ${esc(coverage)} days up to each model’s latest run and the June to September 2026 AIFS ENS plan. Planned TIGGE backfill appears separately.` : '';
+		node.innerHTML = `<summary>Archive coverage</summary><p>Dates show the first and last published starts. Coverage can have gaps.${scope}</p><div class="mla-forecast-coverage-models">${modelHtml}</div>`;
 	}
 
 	function latestEntries() {
@@ -1058,14 +1260,21 @@
 		$('#mlaForecastArchiveWeather').disabled = state.mode !== 'archive' || !entries.length;
 	}
 
-	function filteredArchive() {
+	function entriesAtArchiveTime() {
 		const target = archiveTargetTime();
 		return archiveNameEntries().filter(entry => entryLeadAt(entry, target) != null);
 	}
 
+	function filteredArchive() {
+		return entriesAtArchiveTime().filter(entry => archiveModelVisible(entry.model)
+			&& (!state.archiveCycle || String(entry.cycle) === state.archiveCycle));
+	}
+
 	function noArchiveMatchMessage() {
 		const query = $('#mlaForecastArchiveSearch').value.trim();
-		const values = archiveNameEntries();
+		const values = archiveNameEntries().filter(entry => archiveModelVisible(entry.model));
+		if (state.archiveCycle) return 'No published run matches this initialisation and valid time. Select All initialisations to see other runs.';
+		if (!values.length && state.archiveModels.size) return 'No matching forecast for these models. Select All models to remove the filter.';
 		if (!values.length) return `No processed archived forecast matches “${query}”. Try an official cyclone name or another valid date.`;
 		const target = archiveTargetTime();
 		if (!Number.isFinite(target)) return `No processed ${archiveModeLabel()} forecast matches this search.`;
@@ -1117,8 +1326,10 @@
 				const cellColour = modelLeadColour(model.id, model.colour, lead, maximumLead);
 				const initialization = shortArchiveInitialization(entry.cycle_utc);
 				const names = (entry.verification_labels || []).join(', ');
-				const title = [entry.model_label || entry.model, versionLabel(entry.model_version), `initialized ${formatUtc(entry.cycle_utc)}`, `valid ${formatUtc(target)}`, `lead +${lead} h`, names].filter(Boolean).join(' · ');
-				return `<button class="mla-forecast-matrix-cell${loading ? ' is-loading' : ''}" type="button" style="--model-colour:${esc(cellColour)}" data-forecast-archive-run="${esc(key)}" aria-pressed="${active}" aria-label="${esc(title)}" title="${esc(title)}"><strong>+${esc(String(lead).padStart(3, '0'))} h</strong><small>${esc(initialization[0])}<br>${esc(initialization[1])} init</small></button>`;
+				const status = ensembleStatus(model, entry, state.archivePayloads.get(key));
+				const members = status ? `<small class="mla-archive-members${status.partial ? ' is-partial' : ''}">${esc(status.count)}${status.partial ? ' partial' : ''}</small>` : '';
+				const title = [entry.model_label || entry.model, status?.label, versionLabel(entry.model_version), `initialized ${formatUtc(entry.cycle_utc)}`, `valid ${formatUtc(target)}`, `lead +${lead} h`, names].filter(Boolean).join(' · ');
+				return `<button class="mla-forecast-matrix-cell${loading ? ' is-loading' : ''}" type="button" style="--model-colour:${esc(cellColour)}" data-forecast-archive-run="${esc(key)}" aria-pressed="${active}" aria-label="${esc(title)}" title="${esc(title)}"><strong>+${esc(String(lead).padStart(3, '0'))} h</strong><small>${esc(initialization[0])}<br>${esc(initialization[1])} init</small>${members}</button>`;
 			}).join('');
 			return `<section class="mla-forecast-matrix-group" style="--model-colour:${esc(modelColour)}"><div class="mla-forecast-matrix-model" title="${esc(version)}"><i aria-hidden="true"></i><span><strong>${esc(model.label)}</strong><small>${esc(version)}</small></span></div><div class="mla-forecast-matrix-cells">${cells}</div></section>`;
 		}).join('');
@@ -1139,7 +1350,7 @@
 			: 'No model–lead pairs available';
 		return `<div class="mla-forecast-matrix-layout">
 			<div class="mla-forecast-matrix-toolbar"><span><strong>${esc(formatUtc(target))}</strong><small>${esc(summary)}</small></span><button class="mla-btn mla-btn-small mla-btn-quiet" type="button" data-forecast-archive-clear ${selected ? '' : 'hidden'}>Clear</button></div>
-			<div class="mla-forecast-matrix-intro"><p>Choose any model–lead squares; click a selected square again to remove it.</p><aside class="mla-forecast-analysis-choice"><span class="mla-label">Analysis</span><div class="mla-forecast-analysis-tiles">${analysisTiles}</div></aside></div>
+			<div class="mla-forecast-matrix-intro"><p>Members available / expected</p><aside class="mla-forecast-analysis-choice"><span class="mla-label">Analysis</span><div class="mla-forecast-analysis-tiles">${analysisTiles}</div></aside></div>
 			<div class="mla-forecast-matrix-groups">${groups || `<p class="mla-forecast-matrix-no-match">${esc(noArchiveMatchMessage())}</p>`}</div>
 		</div>`;
 	}
@@ -1160,7 +1371,7 @@
 		}
 		ensureArchiveTarget();
 		populateArchiveTimeControls();
-		const entries = filteredArchive();
+		const entries = renderArchiveFilters(entriesAtArchiveTime());
 		const target = archiveTargetTime();
 		const targetChanged = target !== state.archiveTimelineTarget;
 		state.archiveTimelineTarget = target;
@@ -1284,6 +1495,7 @@
 		state.loading = false;
 		const failures = results.filter(result => result.status === 'rejected');
 		const loaded = latestEntries().filter(item => item.payload);
+		updateLatestMemberCounts();
 		if (state.requestedSystem && loaded.some(item => item.runKey === state.requestedSystem.runKey && (item.payload.systems || []).some(system => system.id === state.requestedSystem.systemId))) {
 			state.selectedSystem = state.requestedSystem;
 		}
@@ -1297,33 +1509,44 @@
 		await render();
 	}
 
-	async function loadArchive(entry) {
-		if (!entry) return;
-		const key = payloadKey(entry.model, entry);
-		if (state.archiveSelected.has(key)) return;
+	function loadArchive(entry) {
+		return loadArchiveRuns(entry ? [entry] : []);
+	}
+
+	async function loadArchiveRuns(entries) {
+		const pending = entries.filter(entry => !state.archiveSelected.has(payloadKey(entry.model, entry)));
+		if (!pending.length) return;
 		const hadRuns = state.archiveSelected.size > 0;
-		state.archiveSelected.add(key);
-		state.archiveEntry = entry;
+		for (const entry of pending) state.archiveSelected.add(payloadKey(entry.model, entry));
+		state.archiveEntry = pending[pending.length - 1];
 		if (state.requestedSystem) state.selectedSystem = null;
 		else clearForecastSelection();
-		if (modelDefinition(entry.model).kind === 'ensemble') setShowMembers(true);
+		if (pending.some(entry => modelDefinition(entry.model).kind === 'ensemble')) setShowMembers(true);
 		populateArchive(false);
-		try {
-			const payload = await loadArchivePayload(entry);
+		const results = await Promise.allSettled(pending.map(loadArchivePayload));
+		if (state.mode !== 'archive') return;
+		const errors = [];
+		let current = false;
+		results.forEach((result, index) => {
+			const key = payloadKey(pending[index].model, pending[index]);
 			if (!state.archiveSelected.has(key)) return;
-			state.payload = payload;
-			configureTimeline(hadRuns, archiveTargetTime());
-			notice('', '', false);
-			populateArchive(false);
-			populateWeatherModels();
-			await render();
-		} catch (error) {
-			state.archiveSelected.delete(key);
-			populateArchive(false);
-			populateWeatherModels();
-			notice(`Forecast could not be loaded: ${error.message || error}`, 'flag', true);
-			render();
+			current = true;
+			if (result.status === 'fulfilled') state.payload = result.value;
+			else {
+				state.archiveSelected.delete(key);
+				errors.push(result.reason);
+			}
+		});
+		if (!current) {
+			if (!state.archiveLoads.size) populateArchive(false);
+			return;
 		}
+		configureTimeline(hadRuns, archiveTargetTime());
+		populateArchive(false);
+		populateWeatherModels();
+		if (errors.length) notice(`${errors.length} forecast run${errors.length === 1 ? '' : 's'} could not load. ${errors[0]?.message || errors[0]}`, 'flag', true);
+		else notice('', '', false);
+		await render();
 	}
 
 	function removeArchiveRun(key) {
@@ -1367,7 +1590,7 @@
 			populateArchive(true);
 			return;
 		}
-		await Promise.allSettled(entries.map(loadArchive));
+		await loadArchiveRuns(entries);
 		state.requestedArchiveRuns = null;
 		if (state.requestedSystem && displayEntries().some(item => item.runKey === state.requestedSystem.runKey && (item.payload.systems || []).some(system => system.id === state.requestedSystem.systemId))) {
 			state.selectedSystem = state.requestedSystem;
@@ -1378,6 +1601,8 @@
 	}
 
 	async function resetArchive() {
+		state.archiveModels.clear();
+		state.archiveCycle = '';
 		state.archiveDate = DEFAULT_ARCHIVE_DATE;
 		state.archiveHour = '00';
 		state.archiveMonth = DEFAULT_ARCHIVE_DATE.slice(0, 7);
@@ -1516,6 +1741,8 @@
 			state.boundary = boundary;
 			state.archiveManifestLoaded = Boolean(archiveManifest) || Array.isArray(state.manifest.archive) || Array.isArray(state.manifest.tigge_archive);
 			state.archiveEntriesCache = null;
+			state.archiveStarts = null;
+			state.archiveAvailability = null;
 			state.initialised = true;
 			buildModelControls();
 			void initialiseReanalysisTracks();
@@ -2939,7 +3166,7 @@
 		const common = $('#mlaForecastVerificationCommon'); common.checked = state.verificationCommon; common.disabled = metricKey !== 'position';
 		$('#mlaForecastVerificationCommonLabel').title = metricKey === 'position' ? 'Restrict every selected model to the same initialization, ERA5 event and lead' : 'Common-case filtering applies to lead-specific position errors';
 		if (!rows.length) {
-			setVerificationKpis([{label: 'Models', value: String(state.verificationModels.size)}, {label: 'Cases', value: '0'}, {label: 'ERA5 events', value: '0'}, {label: 'Catalogue through', value: String(summary.catalogue_coverage || []).slice(-10)}]);
+			setVerificationKpis([{label: 'Models', value: String(state.verificationModels.size)}, {label: 'Cases', value: '0'}, {label: 'ERA5 events', value: '0'}, {label: 'Catalogue through', value: String(summary.catalogue_coverage?.[1] || '—').slice(0, 10)}]);
 			drawVerificationMessage(state.verificationModels.size ? 'No verification cases satisfy these controls.' : 'Select one or more models.');
 			setVerificationStatus(metric.lead && ['pod', 'far', 'csi'].includes(metricKey) ? summary.sampling.occurrence_policy : 'Track skill is conditional on passing the ERA5 event-match gate.');
 			return;
@@ -3057,8 +3284,12 @@
 		$('#mlaForecastMapStatus').textContent = status.length ? status.join(' · ') : 'Forecast data not loaded.';
 		$('#mlaForecastShowAllTracks').hidden = !state.isolateSystem;
 		const runKey = $('#mlaForecastRunKey');
-		runKey.hidden = entries.length < 2;
-		runKey.innerHTML = entries.map(item => `<span><i style="--run-colour:${esc(runColour(item))}" aria-hidden="true"></i>${esc(evolutionRunLabel(item))}</span>`).join('');
+		runKey.hidden = entries.length < 2 && !entries.some(item => ensembleStatus(item.model, item.entry, item.payload));
+		runKey.innerHTML = entries.map(item => {
+			const status = ensembleStatus(item.model, item.entry, item.payload);
+			const members = status ? `<strong class="${status.partial ? 'is-partial' : ''}">${esc(status.label)}</strong>` : '';
+			return `<span><i style="--run-colour:${esc(runColour(item))}" aria-hidden="true"></i>${esc(evolutionRunLabel(item))}${members}</span>`;
+		}).join('');
 		const analysisKey = $('#mlaForecastAnalysisKey');
 		const visibleAnalyses = [...state.analysisSources].filter(source => analysisCounts[source]);
 		analysisKey.hidden = !visibleAnalyses.length;
@@ -3265,6 +3496,7 @@
 		$('#mlaForecastShowAllTracks').addEventListener('click', () => { state.isolateSystem = false; state.selectedGroupKeys.clear(); render(); });
 	}
 
+	bindArchiveFilters();
 	$('#mlaForecastModeLatest').addEventListener('click', () => setMode('latest'));
 	$('#mlaForecastModeArchive').addEventListener('click', () => setMode('archive'));
 	$('#mlaForecastVerificationSelected').addEventListener('click', () => {
@@ -3317,6 +3549,7 @@
 	});
 	$('#mlaForecastInitialization').addEventListener('change', event => {
 		state.initialization = event.target.value;
+		updateLatestMemberCounts();
 		clearForecastSelection();
 		state.leadIndex = 0;
 		persistPreferences();
@@ -3339,6 +3572,7 @@
 	$('#mlaForecastPrevious').addEventListener('click', () => { state.leadIndex = Math.max(0, state.leadIndex - 1); $('#mlaForecastLead').value = state.leadIndex; render(); });
 	$('#mlaForecastNext').addEventListener('click', () => { if (!state.timelineTimes.length) return; state.leadIndex = Math.min(state.timelineTimes.length - 1, state.leadIndex + 1); $('#mlaForecastLead').value = state.leadIndex; render(); });
 	$('#mlaForecastArchiveDate').addEventListener('change', event => {
+		state.archiveCycle = '';
 		if (parseArchiveTarget($('#mlaForecastArchiveSearch').value)) $('#mlaForecastArchiveSearch').value = '';
 		state.archiveDate = event.target.value;
 		state.archiveMonth = state.archiveDate ? state.archiveDate.slice(0, 7) : state.archiveMonth;
@@ -3347,6 +3581,7 @@
 		populateArchive(false);
 	});
 	$('#mlaForecastArchiveHour').addEventListener('change', event => {
+		state.archiveCycle = '';
 		if (parseArchiveTarget($('#mlaForecastArchiveSearch').value)) $('#mlaForecastArchiveSearch').value = '';
 		state.archiveHour = event.target.value;
 		state.archiveEntry = null;
@@ -3372,6 +3607,7 @@
 	$('#mlaForecastCalendarDays').addEventListener('click', event => {
 		const button = event.target.closest('[data-forecast-calendar-date]');
 		if (!button || button.disabled) return;
+		state.archiveCycle = '';
 		if (parseArchiveTarget($('#mlaForecastArchiveSearch').value)) $('#mlaForecastArchiveSearch').value = '';
 		state.archiveDate = button.dataset.forecastCalendarDate;
 		state.archiveMonth = state.archiveDate.slice(0, 7);
@@ -3383,6 +3619,7 @@
 		populateArchive(false);
 	});
 	$('#mlaForecastArchiveSearch').addEventListener('input', () => {
+		state.archiveCycle = '';
 		state.archiveDate = '';
 		state.archiveEntry = null;
 		clearTimeout(state.archiveSearchTimer);
@@ -3420,6 +3657,8 @@
 		initialise();
 	});
 	window.addEventListener('mla:open-forecast-archive', event => {
+		state.archiveModels.clear();
+		state.archiveCycle = '';
 		const detail = event.detail || {};
 		if (/^\d{4}-\d{2}-\d{2}$/.test(detail.date || '')) {
 			state.archiveDate = detail.date;
@@ -3451,6 +3690,8 @@
 		}
 		const analyses = parameters.get('fanalysis');
 		if (analyses != null) state.analysisSources = new Set(analyses === 'none' ? [] : analyses.split(',').filter(source => Object.hasOwn(ANALYSIS_TRACKS, source)));
+		state.archiveModels = new Set((parameters.get('famod') || '').split(',').filter(id => /^[a-z0-9-]+$/.test(id)));
+		state.archiveCycle = /^\d{10}$/.test(parameters.get('facycle') || '') ? parameters.get('facycle') : '';
 		state.initialization = /^\d{10}$/.test(parameters.get('finit') || '') ? parameters.get('finit') : 'latest';
 		state.showMembers = parameters.get('fmembers') === '1';
 		state.isolateSystem = parameters.get('ffocus') === '1';

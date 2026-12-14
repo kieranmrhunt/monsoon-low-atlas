@@ -21,7 +21,7 @@ from .forecast_core import (
     publish_client_manifests,
     utc_now,
 )
-from .sources import DEFAULT_MODELS, MODEL_DEFINITIONS
+from .sources import AIGEFS_MEMBERS, DEFAULT_MODELS, MODEL_DEFINITIONS
 from .update import read_manifest, replace_archive_entry, replace_recent_entry
 
 
@@ -52,6 +52,42 @@ def staging_manifest_paths(run_root: Path) -> list[Path]:
 def read_gzip_json(path: Path) -> dict[str, Any]:
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         return json.load(stream)
+
+
+def aigefs_would_regress(source: Path, target: Path, entry: dict[str, Any]) -> bool:
+    """Check a retry against published member identities while holding the manifest lock."""
+    relative = entry["url"]
+    candidate = read_gzip_json(source / relative)
+    members = candidate["members"]
+    identifiers = set(members["ids"])
+    if (
+        candidate.get("schema") != "mla-forecast-archive-cycle-v1"
+        or candidate["model"]["id"] != "aigefs"
+        or candidate["cycle"] != entry["cycle"]
+        or candidate["qa"]["status"] not in {"passed", "warning"}
+        or not identifiers
+        or not identifiers.issubset(AIGEFS_MEMBERS)
+        or len(identifiers) != len(members["ids"])
+        or len(identifiers) != members["available"]
+        or len(identifiers) != entry["members_available"]
+        or members["expected"] != len(AIGEFS_MEMBERS)
+    ):
+        raise ValueError(f"Invalid AIGEFS staged cycle: {source / relative}")
+    for path in (target / relative, target / "cycles" / "aigefs" / f"{entry['cycle']}.json.gz"):
+        if not path.is_file():
+            continue
+        previous = read_gzip_json(path)
+        if (
+            not set(previous["members"]["ids"]).issubset(identifiers)
+            or not set(previous["steps"]).issubset(candidate["steps"])
+            or not set(previous.get("weather", {})).issubset(candidate.get("weather", {}))
+            or (
+                previous.get("verification", {}).get("status") in {"matched", "no_match"}
+                and candidate.get("verification", {}).get("status") not in {"matched", "no_match"}
+            )
+        ):
+            return True
+    return False
 
 
 def copy_payload(source: Path, target: Path, schema: str) -> dict[str, Any]:
@@ -109,6 +145,11 @@ def main() -> None:
     with ManifestLock(args.target):
         target_manifest_path = args.target / "manifest.json"
         manifest = read_manifest(target_manifest_path)
+        verified = {
+            (entry["model"], entry["cycle"])
+            for entry in manifest.get("archive", [])
+            if entry.get("verification_status") in {"matched", "no_match"}
+        }
         successful: list[str] = []
         attempted: list[str] = []
         source_manifests: list[dict[str, Any]] = []
@@ -117,6 +158,14 @@ def main() -> None:
         for source_path in source_paths:
             source_root = source_path.parent
             source_manifest = read_manifest(source_path)
+            # Sharded retries may finish in either order. Protect both the
+            # archive and live assets before copying any part of a cycle.
+            skipped_aigefs = {
+                entry["cycle"] for entry in source_manifest.get("archive", [])
+                if entry["model"] == "aigefs" and aigefs_would_regress(source_root, args.target, entry)
+            }
+            if skipped_aigefs:
+                print("Retaining more complete AIGEFS cycles:", sorted(skipped_aigefs))
             source_manifests.append(source_manifest)
             staged_models.update(source_manifest.get("attempts", {}))
             for model, attempt in source_manifest.get("attempts", {}).items():
@@ -124,6 +173,8 @@ def main() -> None:
                 if not args.partial:
                     manifest.setdefault("attempts", {})[model] = attempt
             for model, entry in source_manifest.get("latest", {}).items():
+                if model == "aigefs" and entry["cycle"] in skipped_aigefs:
+                    continue
                 relative = str(entry["url"])
                 payload = copy_payload(
                     source_root / relative,
@@ -143,6 +194,8 @@ def main() -> None:
                 successful.append(model)
             for model, entries in source_manifest.get("recent", {}).items():
                 for entry in entries:
+                    if model == "aigefs" and entry["cycle"] in skipped_aigefs:
+                        continue
                     relative = str(entry["url"])
                     payload = copy_payload(
                         source_root / relative,
@@ -159,6 +212,14 @@ def main() -> None:
                         history, analysis_entry(payload)
                     )
             for entry in source_manifest.get("archive", []):
+                if entry["model"] == "aigefs" and entry["cycle"] in skipped_aigefs:
+                    continue
+                key = (entry["model"], entry["cycle"])
+                if entry.get("verification_status") in {"matched", "no_match"}:
+                    verified.add(key)
+                elif key in verified:
+                    print("Retaining verified archive cycle:", *key)
+                    continue
                 relative = str(entry["url"])
                 payload = copy_payload(
                     source_root / relative,
@@ -193,10 +254,17 @@ def main() -> None:
         reference = source_manifests[0]
         for key in (
             "schema", "schedule", "weather_archive_policy",
-            "analysis_stitch_policy", "catalogue_verification", "source_notes",
+            "analysis_stitch_policy", "source_notes",
         ):
             if key in reference:
                 manifest[key] = reference[key]
+        # Jobs already running when the catalogue is extended can carry
+        # older metadata. Keep the newest coverage under the same lock.
+        for source_manifest in source_manifests:
+            catalogue = source_manifest.get("catalogue_verification", {})
+            coverage_end = manifest.get("catalogue_verification", {}).get("coverage_end", "")
+            if catalogue and catalogue.get("coverage_end", "") >= coverage_end:
+                manifest["catalogue_verification"] = catalogue
         # Provider endpoints can change independently of archived forecast
         # cycles.  Always publish the definitions used by the currently
         # deployed updater rather than inheriting stale labels from a seed or

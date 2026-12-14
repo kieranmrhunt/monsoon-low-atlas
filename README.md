@@ -1,8 +1,8 @@
 # Monsoon Low-Pressure System Atlas
 
-Static GitHub Pages atlas for the ERA5-derived LPS v5 South Asian low-pressure-system catalogue.
+[Explore the atlas](https://kieranmrhunt.github.io/monsoon-low-atlas/) or [download the ERA5 tracks](https://doi.org/10.5281/zenodo.25084269). The catalogue covers South Asian low-pressure systems from 1 January 1940 to 30 September 2026.
 
-Upload `index.html`, `assets/`, and `data/` together. Hashed asset filenames are referenced directly by `index.html`.
+[Update the catalogue and forecast verification](docs/catalogue-updates.md)
 
 ## Scientific conventions
 
@@ -11,7 +11,7 @@ Upload `index.html`, `assets/`, and `data/` together. Hashed asset filenames are
 - Complete ERA5 physics is resampled at every published centre, including supported interpolated positions.
 - v5.6 evaluates six-hour persistence on the complete hourly trajectory using the unchanged v5.5.1 method: background-removed 125-km P95 circulation-wind thresholds and a land-only depression floor requiring at least 95% land fraction, two actual closed standard 2-hPa MSLP contours and 17 kt circulation wind. DD and stronger classes remain wind-classified.
 - v5.6 covers every calendar month. It preserves the validated v5.4 fixed-core route and admits an off-monsoon recall supplement to full ERA5 recomputation; both routes must pass the unchanged strict v5.5 final physical-event gate. Recent seasonal frequency is checked against official IMD annual reports and cyclone recall against IBTrACS. Precipitation, IBTrACS identity, genesis location and year-specific quotas do not select events.
-- The analysis clock is independently audited against all 1,032 ordered v5.3 detector months, their per-month manifests, all 86 v5.5 linker blocks and the exact linked-catalogue hash. Release and browser metadata distinguish the full 1940-01-01 to 2025-12-31 analysis period from the first and last retained event positions.
+- Annual comparisons include 2026 only if all selected months are complete. The last two hours of September use ERA5T pressure levels for interpolation. IMD state rainfall ends in 2025.
 - Pressure deficit, vorticity, wind, minimum MSLP depth, and 24 h precipitation have independent catalogue-percentile filters that can be combined.
 - Peak classes are persistent ERA5-derived IMD-equivalent classes, not official IMD classifications. In particular, CS means Cyclonic Storm (34–47 kt), not Saffir–Simpson Category 1.
 - Cyclone names come from a physical-event match to NOAA IBTrACS v04r01 NI and WP best tracks. Low-confidence matches remain unnamed.
@@ -30,7 +30,7 @@ Upload `index.html`, `assets/`, and `data/` together. Hashed asset filenames are
 - Selected-system composites use unrotated storm-relative geographic coordinates: every contributing field is translated so its contemporaneous published centre lies at relative longitude 0°, relative latitude 0°, with north left at the top. The fields are not rotated into the direction of travel.
 - Each precipitation footprint is the lifecycle mean of UTC-day accumulations on a ±10°, 0.25° grid. A touched UTC day's centre is the published position closest to 12 UTC on that day. ERA5 uses hourly mean total precipitation rate accumulated over the day; IMERG Final Run is offered when at least one local contributing day is available (V06 `precipitationCal` or V07 `precipitation`), with its partial temporal coverage reported in the atlas.
 - Each vertical composite is a zonal section through 0° relative latitude, averaged over nine equally spaced lifecycle snapshots and interpolated to 27 pressure levels from 1000 to 100 hPa. The controls switch among ERA5 relative vorticity, equivalent potential temperature calculated from temperature and specific humidity following Bolton (1980), and mixed-phase relative humidity derived from the same temperature and humidity fields. The archive retains every pressure level; the atlas θₑ view omits the anomalously warm 100-hPa level and uses a fixed 330–370 K blue–white–red scale, while vorticity and RH retain 100 hPa. RH is bounded to 0–100% and uses a fixed sequential yellow–green–blue scale. Local JASMIN ERA5 model-level analyses supply 1979 onward; the public ARCO ERA5 pressure-level archive supplies earlier snapshots.
-- Climate filters are evaluated at genesis. BSISO-1 uses the APCC daily index during May–October; MJO uses the Bureau of Meteorology all-season Wheeler–Hendon RMM index; and ENSO uses the NOAA CPC three-month ONI anomaly centred on the genesis month. Amplitudes below 1 are inactive, while missing, pre-index and BSISO out-of-season values remain explicitly selectable.
+- Climate filters use the date of genesis. The APCC BSISO-1 series covers May to October and ends on 24 August 2026. The MJO filter uses the Bureau of Meteorology RMM index. The ENSO filter uses NOAA CPC ONI for the three months centred on the month of genesis.
 - On screens up to 760 px wide, the actual map time controls remain directly beneath the map and the selected-system dossier follows the map card in the normal page flow.
 - Climatology combines annual systems, exposure-normalised rates or system-days with an 11-year mean and descriptive Theil–Sen slope; monthly class count/share, class frequency by decade, genesis-to-lysis pathways, track density and MJO/BSISO/ENSO composition all honour the current filters. Its storm-centred comparison shows vertical structure or an ERA5 precipitation footprint for the current subset beside the complete catalogue or a user-pinned reference subset on a shared scale.
 - Extremes ranks both physical and QA diagnostics and links the top systems to a histogram, class-stratified 5th–95th-percentile boxes, a clickable two-variable relationship plot and genesis-month/peak-class timing for the most extreme decile. These are catalogue diagnostics, not authoritative meteorological records.
@@ -135,7 +135,9 @@ The Forecasts tab is a lazy static client backed by compact files on the public 
 
 Latest files include positive 850-hPa relative vorticity and trailing-24-hour precipitation on a common 1-degree grid. Relative vorticity is derived from winds only after every provider is resampled to that grid; this avoids mixing IFS native spectral vorticity with wind-derived AIFS/GFS fields. Ensemble weather is the arithmetic member mean, while individual member tracks are shown by default whenever an ensemble run is selected and remain user-toggleable. WeatherNext 2 begins at +6 hours and extends to +360 hours; all 64 members are independently decoded and tracked, with a 45-member publication floor. Its public atlas assets contain derived tracks and storm-centre diagnostics only: the source's real-time terms do not permit the atlas's ordinary subset-and-colour weather-grid product to be redistributed as a value-added service. The storm-evolution panel is visible whenever systems are loaded. It matches the same storm between selected runs from their overlapping storm-centre paths and compares them on a shared valid-time axis: thin curves show every available member's tracked vorticity, bold curves show each model/run system mean, and precipitation remains the honestly labelled deterministic or ensemble-mean field because per-member precipitation grids are not published. Map clicks and the chart marker use the same system group and time slider. Latest exposes available operational initializations from the preceding 72 hours, reusing their permanent archive payloads instead of downloading or storing duplicates; lightweight track-only sidecars are fetched first so unused weather grids do not delay the map. Latest compares selected models at one explicit initialization, or each model's own latest available initialization. AIGEFS retries whole members once after transient NOMADS redirect/throttle failures while retaining the operational 70% ensemble publication floor.
 
-The Archive view supports a typed date/cyclone search and a processed-availability calendar across both operational and TIGGE guidance. Calendar marks are coloured by model, while the valid-time matrix exposes every processed model–lead combination and allows any number of cells to be compared. Named storms automatically open at the valid time with the best overlap. ERA5 v5.6 verification is a separate default-on matrix tile whenever a matched track exists. Operational archive files retain ensemble-mean vorticity and trailing-24-hour precipitation, omit internal tracking QA, and attach the ERA5 track where the catalogue overlaps by at least six hours and passes the documented distance limits. Weather-bearing archive cycles also expose lightweight track-only sidecars; full grids are deferred until a map field or selected-track rainfall evolution needs them. Every operational update writes this permanent archive asset before the duplicate full-weather cycle is allowed to leave the rolling 72-hour Latest namespace. TIGGE payloads remain track-only—including IMD and NCMRWF—and use the same matrix, track controls and verification overlay; they are not presented as current Latest guidance. Each cycle certifies that it retains its complete common provider lead axis—including centre- and cycle-specific TIGGE horizons discovered from the ECDS machine-readable catalogue—together with every track published by the detector/linker and zero-disturbance cycles. A centre such as BoM that omits the required surface fields at t+0 is represented honestly from its first complete lead rather than receiving an invented analysis. Cycle-specific operational model-generation labels come from documented implementation dates where an exact crosswalk exists; otherwise the centre's TIGGE operational family is stated without inventing a patch version.
+In [Forecasts → Archive](https://kieranmrhunt.github.io/monsoon-low-atlas/?tab=forecast&fmode=archive&fdate=2026-08-29&fhour=00&fruns=tigge-ecmwf%3A2026082900%2Ctigge-ukmo%3A2026082900&fmembers=1), select a valid time, then filter by model or choose a common initialisation. The calendar distinguishes missing scheduled runs from planned TIGGE downloads. Ensemble counts show available and expected members.
+
+The ERA5 layer shows all systems active on the selected day. Verification requires at least six hours of overlap and applies the track matching distance limits. Operational runs include ensemble-mean vorticity and 24-hour precipitation. The browser loads the weather fields on demand. TIGGE provides tracks only.
 
 Displayed forecast paths prepend a compact analysis history when a system is already present at initialization. The service retains 14 days of six-hourly t+0 centres for active guidance and embeds t+0 centres in each processed archive entry. Matching is model- and operational-version-specific: an older forecast signature must reproduce the newer analysed centre, pass distance and motion checks, and be unambiguous relative to contemporaneous systems. The stitched analysis history is a thin solid line with small centre markers, and the complete forecast is a thicker solid line; the time slider moves the marker without restyling the path. Forecast-only genesis therefore remains unstitched, and historical spacing reflects the archive cycles actually processed rather than implying unavailable six-hourly analyses.
 
@@ -157,10 +159,11 @@ WeatherNext 2 access on each compute node uses Google Application Default Creden
 
 Production cron invokes that wrapper four times daily after provider dissemination. Source discovery retains the newest cycle whose complete model-specific lead axis is available and falls back through recent six-hour cycles independently for each model. A failed model preserves its prior valid Latest entry and records the failure in `manifest.json`.
 
-Fast local contract tests are independent of the network:
+The forecast tests use Python 3.11 and the [public tracker](https://github.com/kieranmrhunt/lps-tracker). Install the test requirements in a virtual environment.
 
 ```bash
-python -m unittest forecast_pipeline.test_pipeline
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s forecast_pipeline -t . -p 'test_*.py'
 ```
 
 To seed or repair the rolling initialization window and historical archive in parallel on Slurm:
@@ -209,15 +212,7 @@ and UKMO TIGGE data are CC BY 4.0; BoM, CMA, CPTEC, IMD, JMA, Météo-France and
 NCMRWF are CC BY-NC 4.0. The public manifest retains the provider and licence
 for every model rather than presenting TIGGE as one homogeneous system.
 
-ECDS control and perturbed forecasts, pressure levels and surface fields are
-submitted in one genuine multi-value request per centre/cycle. This preserves
-every member while minimising the remote queue footprint; missing accumulated-
-rainfall frames are recorded and excluded from the optional precipitation score
-rather than interpreted as dry intervals. The IMD/NCMRWF priority campaign uses
-`forecast_pipeline.submit_tigge_requests` to fill the ECDS queue and exit
-immediately. A separate half-hourly harvester downloads successful requests and
-submits only the local decoding/tracking work to Slurm, so remote tape staging
-does not occupy compute nodes or expire at the worker time limit.
+The ECDS queue gives priority to initialisations near the 14 ERA5 genesis dates in June–September 2026. The submission job sends one request at a time. A separate job collects the results for local tracking. A trial combines the 00 and 12 UTC DWD forecasts for 30 June. If the trial fails, each cycle returns to the queue separately.
 
 The Met Office rolling MOGREPS-G archive can be captured before its oldest
 objects expire with:
@@ -274,7 +269,7 @@ After every task finishes, validate all assets against the catalogue and create 
 
 ```bash
 python scripts/build_storm_composite.py \
-  --catalogue ../lps-v5.3-continuity-framework/production/v5.6/public-release/lps_v5.6-era5-1940-2025-core.parquet \
+  --catalogue ../extension-202609-monthly/catalogue/candidate-release/lps_v5.6-era5-1940-202609-core.parquet \
   --output path/to/atlas-composites-v5.6-r1 \
   --manifest
 ```
@@ -285,7 +280,7 @@ The filterable Climatology sections are packed from that validated per-system ar
 
 ```bash
 python scripts/build_subset_section_asset.py \
-  --core assets/atlas-core.cefb51e2bde1.json.gz \
+  --core assets/atlas-core.7a63ec9aca7a.json.gz \
   --composite-dir path/to/atlas-composites-v5.6-r1 \
   --output-dir assets \
   --longitude-step 0.5
@@ -295,14 +290,14 @@ Set the resulting hashed filename as `sections` in the JSON configuration at the
 
 ## Rebuild the climate-filter asset
 
-Download the [APCC BSISO index](https://download.apcc21.org/BSISO/BSISO.INDEX.NORM.LY.data), [Bureau of Meteorology RMM index](https://www.bom.gov.au/clim_data/IDCKGEM000/rmm.74toRealtime.txt) and [NOAA CPC ONI table](https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt), then build the deterministic track-grain payload:
+Use the snapshots in `inputs/climate/`. The December APCC download repeats identical seasons across earlier years. This release keeps the August snapshot.
 
 ```bash
 python scripts/build_climate_filter_asset.py \
-  --core assets/atlas-core.6c7262721551.json.gz \
-  --bsiso path/to/BSISO.INDEX.NORM.LY.data \
-  --rmm path/to/rmm.74toRealtime.txt \
-  --oni path/to/oni.ascii.txt \
+  --core assets/atlas-core.7a63ec9aca7a.json.gz \
+  --bsiso inputs/climate/BSISO.INDEX.NORM.LY.data \
+  --rmm inputs/climate/rmm.74toRealtime.txt \
+  --oni inputs/climate/oni.ascii.txt \
   --output-dir assets
 ```
 
@@ -318,7 +313,7 @@ The Data tab links to the versioned Zenodo dataset through the `zenodo` value in
 
 ```powershell
 python scripts/build_ibtracs_crosswalk.py `
-  --parquet lps_v5.6-era5-1940-2025-core.parquet `
+  --parquet lps_v5.6-era5-1940-202609-core.parquet `
   --ibtracs ibtracs.NI.list.v04r01.csv `
   --ibtracs ibtracs.WP.list.v04r01.csv `
   --catalogue-version v5.6 `
@@ -327,12 +322,12 @@ python scripts/build_ibtracs_crosswalk.py `
 
 ```powershell
 python scripts/build_v55_assets.py `
-  --parquet lps_v5.6-era5-1940-2025-core.parquet `
-  --release-manifest data/lps-v5.6-era5-1940-2025-core.release-manifest.json `
-  --metadata data/lps-v5.6-era5-1940-2025-core.metadata.json `
-  --qa data/lps-v5.6-era5-1940-2025-core.qa.json `
-  --completion-audit data/lps-v5.6-era5-1940-2025-core.completion-audit.json `
-  --protocol-amendment data/lps-v5.6-era5-1940-2025-core.calibration-protocol.json `
+  --parquet lps_v5.6-era5-1940-202609-core.parquet `
+  --release-manifest data/lps-v5.6-era5-1940-202609-core.release-manifest.json `
+  --metadata data/lps-v5.6-era5-1940-202609-core.metadata.json `
+  --qa data/lps-v5.6-era5-1940-202609-core.qa.json `
+  --completion-audit data/lps-v5.6-era5-1940-202609-core.completion-audit.json `
+  --protocol-amendment data/lps-v5.6-era5-1940-202609-core.calibration-protocol.json `
   --template-core assets/atlas-core.<previous-hash>.json.gz `
   --ibtracs-crosswalk data/lps-v5.6-ibtracs-v04r01-crosswalk.json `
   --selection-table path/to/calibrated_event_selection.parquet `
@@ -357,6 +352,6 @@ The panel labels describe Natural Earth cartographic worldview products; they ar
 ```bash
 python scripts/build_soi_boundary_asset.py \
   --archive path/to/Outline_of_India.zip \
-  --core assets/atlas-core.6c7262721551.json.gz \
+  --core assets/atlas-core.7a63ec9aca7a.json.gz \
   --output-dir assets
 ```

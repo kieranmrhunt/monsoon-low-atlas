@@ -1,0 +1,26 @@
+{
+  "version": "5.6",
+  "catalogue": "lps_v5.6-era5-1940-202609-core.parquet",
+  "doi": "10.5281/zenodo.25084269",
+  "sha256": "61c2d05014f82cdca1050ef6474ca22cd1ef18a700c8ac1285d93a6d6177550a",
+  "schema_columns": 58,
+  "time_coverage": {
+    "start": "1940-01-01T00:00:00Z",
+    "end": "2026-09-30T23:00:00Z",
+    "calendar_months": 1041
+  },
+  "provisional": true,
+  "rows": {
+    "total": 354778,
+    "observed": 299302,
+    "posterior": 55476
+  },
+  "tracks": {
+    "physical_events": 2133
+  },
+  "qa": {
+    "all_release_gates_passed": true,
+    "hourly_step_violations": 0,
+    "duplicate_track_times": 0
+  }
+}

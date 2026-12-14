@@ -54,7 +54,7 @@ def bsiso_phase(pc1: float, pc2: float) -> int:
 	return 7 if pc1 > abs(pc2) else 8
 
 
-def read_rmm(path: Path) -> pd.DataFrame:
+def read_rmm(path: Path, through: pd.Timestamp) -> pd.DataFrame:
 	"""Read and validate the Bureau's all-season Wheeler-Hendon RMM record."""
 	columns = ["year", "month", "day", "rmm1", "rmm2", "phase", "amplitude", "method"]
 	frame = pd.read_csv(path, sep=r"\s+", skiprows=2, header=None, names=columns)
@@ -65,8 +65,8 @@ def read_rmm(path: Path) -> pd.DataFrame:
 		raise RuntimeError("the Bureau RMM source contains duplicate dates")
 	if frame["date"].iloc[0] != pd.Timestamp("1974-06-01"):
 		raise RuntimeError("unexpected first date in the Bureau RMM source")
-	if frame["date"].iloc[-1] < pd.Timestamp("2025-12-31"):
-		raise RuntimeError("the Bureau RMM source does not cover the catalogue end")
+	if frame["date"].iloc[-1] < through:
+		raise RuntimeError("the Bureau RMM source does not cover the last genesis date")
 	valid = (
 		np.isfinite(frame["rmm1"])
 		& np.isfinite(frame["rmm2"])
@@ -91,6 +91,13 @@ def main() -> None:
 
 	bsiso = pd.read_csv(args.bsiso, sep=r"\s+")
 	bsiso_dates = pd.to_datetime(bsiso["YEAR"].astype(str), format="%Y") + pd.to_timedelta(bsiso["DAY"] - 1, unit="D")
+	if bsiso_dates.duplicated().any() or not bsiso_dates.is_monotonic_increasing:
+		raise RuntimeError("APCC BSISO dates must be unique and in chronological order")
+	# A faulty monitoring file repeated the annual cycle over previous decades.
+	summer = bsiso[bsiso["DAY"].between(125, 265)]
+	seasons = summer.pivot(index="YEAR", columns="DAY", values="BSISO1-1").dropna()
+	if seasons.duplicated().any():
+		raise RuntimeError("APCC BSISO has identical May–September values in different years")
 	bsiso_lookup = {
 		date.date(): (float(pc1), float(pc2), float(amplitude))
 		for date, pc1, pc2, amplitude in zip(bsiso_dates, bsiso["BSISO1-1"], bsiso["BSISO1-2"], bsiso["BSISO1"])
@@ -107,7 +114,7 @@ def main() -> None:
 		bsiso_amplitudes.append(int(round(amplitude * 100)))
 		bsiso_phases.append(0 if amplitude < 1.0 else bsiso_phase(pc1, pc2))
 
-	rmm = read_rmm(args.rmm)
+	rmm = read_rmm(args.rmm, genesis.max().tz_localize(None).normalize())
 	rmm_lookup = {
 		date.date(): (float(rmm1), float(rmm2), int(phase), float(amplitude))
 		for date, rmm1, rmm2, phase, amplitude in zip(
@@ -157,6 +164,7 @@ def main() -> None:
 			"source": "APCC BSISO monitoring index",
 			"url": BSISO_URL,
 			"source_sha256": sha256(args.bsiso),
+			"source_last_date": bsiso_dates.iloc[-1].date().isoformat(),
 			"definition": "BSISO1 phase on the genesis day during May-October; phase 0 means amplitude below 1; -1 means unavailable or outside May-October",
 			"phase": bsiso_phases,
 			"amplitude_x100": bsiso_amplitudes,
